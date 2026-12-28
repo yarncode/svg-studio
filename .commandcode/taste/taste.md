@@ -1,0 +1,8 @@
+- For UI apps, prefers a bundled local font file (embedded in the binary) with full Vietnamese diacritic support, rather than relying on the framework's default/system fonts. Confidence: 0.6
+- For Rust desktop UIs, prefers native GPU-rendered frameworks (gpui-kit / GPUI) over egui, considering egui's look not polished enough. Confidence: 0.65
+- For GPU-accelerated rendering, expects graceful software/CPU fallback when no discrete GPU is available (never hard-fail), plus an in-app settings option letting the user pick which GPU/backend to use, with the choice persisted. Confidence: 0.6
+- Prefers app settings as a dedicated full view (own screen with a back button / sectioned cards, extensible for many future settings) rather than a modal overlay, and the CPU-vs-GPU render choice presented as a dropdown select component instead of a list of buttons. Confidence: 0.65
+- Prefers app configuration (settings, theme, last folder) persisted in the app's own local database (e.g. SQLite in the platform app-data dir) rather than ad-hoc config files, so all user config is self-managed and restored on relaunch. Confidence: 0.6
+- For app toolbar/panel actions, prefers compact icon-only buttons (with a tooltip conveying the action) instead of icon + text label. Confidence: 0.6
+- Prefers automatic directory/file change detection and auto-reload over manual "Reload" buttons in the UI. Confidence: 0.55
+- In dense panels, prefers compact information/status lines (smaller font size, tight spacing, condensed metadata) rather than large headings and spacious, verbose stat text. Confidence: 0.6

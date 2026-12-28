@@ -1,0 +1,21 @@
+[package]
+name = "svg-studio"
+version = "0.1.0"
+edition = "2021"
+description = "Native desktop app (gpui-kit) to preview, split and merge SVG files"
+
+[dependencies]
+gpui-kit = "1.2"
+resvg = "0.48"
+usvg = "0.48"
+tiny-skia = "0.12"
+vello = "0.12"
+vello_svg = "0.12"
+wgpu = "30"
+pollster = "0.4"
+roxmltree = "0.20"
+rfd = "0.15"
+anyhow = "1"
+image = "0.25"
+smallvec = "1"
+rusqlite = { version = "0.44", features = ["bundled"] }

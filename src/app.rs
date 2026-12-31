@@ -1,9 +1,11 @@
+use crate::editor::{self, CopiedItem, EditorHandle, EditorItem, EditorState};
 use crate::gpu;
 use crate::render;
+use crate::shortcuts::{self, ShortcutAction, ShortcutConfig};
 use crate::store::AppStore;
 use crate::svg_doc::SvgDoc;
 use gpui_kit::assets::IconName;
-use gpui_kit::base::ElementExt as _;
+use gpui_kit::base::{ElementExt as _, StyledExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -13,21 +15,36 @@ use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::theme::{Theme, ThemeMode};
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, IndexPath, Sizable as _, VirtualListScrollHandle,
-    h_flex, v_flex, v_virtual_list,
+    ActiveTheme as _, Disableable as _, Icon, IndexPath, Sizable as _, TitleBar,
+    VirtualListScrollHandle, h_flex, v_flex, v_virtual_list,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, AppContext as _, Bounds, ClickEvent, Context, Entity, InteractiveElement as _,
-    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit,
-    ParentElement as _, Pixels, Render, RenderImage, ScrollDelta, ScrollEvent, ScrollStrategy,
-    Size, StatefulInteractiveElement as _, Styled, StyledImage as _, Subscription, Window, div,
-    img, px, size,
+    AnyElement, AppContext as _, Bounds, ClickEvent, Context, CursorStyle, Entity, FocusHandle,
+    Focusable, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement as _, Pixels, Render, RenderImage,
+    ScrollDelta, ScrollEvent, ScrollStrategy, Size, StatefulInteractiveElement as _, Styled,
+    StyledImage as _, Subscription, Window, div, img, px, size,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
+
+#[derive(Clone)]
+enum FileHistoryEntry {
+    SoftDelete {
+        path: PathBuf,
+        before: HashSet<usize>,
+        after: HashSet<usize>,
+    },
+    FileContent {
+        path: PathBuf,
+        before: String,
+        after: String,
+        desc: String,
+    },
+}
 
 #[derive(Clone, PartialEq)]
 struct PreviewKey {
@@ -161,13 +178,46 @@ pub struct SvgStudioApp {
     context_menu: Option<ContextMenuState>,
 
     selected_objects: HashSet<usize>,
+    last_selected_object: Option<usize>,
     hidden_objects: HashSet<usize>,
+    soft_deleted_objects: HashSet<usize>,
     hide_gen: u64,
     tree_gen: u64,
     visible_objects: Rc<Vec<usize>>,
     collapsed: HashSet<usize>,
     object_sizes: Rc<Vec<Size<Pixels>>>,
     object_scroll: VirtualListScrollHandle,
+
+    focus_handle: FocusHandle,
+    shortcuts: ShortcutConfig,
+    capturing_shortcut: Option<ShortcutAction>,
+    clipboard: Vec<CopiedItem>,
+    file_undo_stack: Vec<FileHistoryEntry>,
+    file_redo_stack: Vec<FileHistoryEntry>,
+
+    editor_open: bool,
+    editor: EditorState,
+    editor_tree: Option<Arc<usvg::Tree>>,
+    editor_tree_gen: u64,
+    editor_gpu_ok: bool,
+    editor_zoom: f32,
+    editor_pan_x: f32,
+    editor_pan_y: f32,
+    editor_canvas_bounds: Option<Bounds<Pixels>>,
+    editor_preview_image: Option<Arc<RenderImage>>,
+    editor_preview_key: Option<PreviewKey>,
+    editor_preview_in_flight: Option<PreviewKey>,
+    editor_dragging: bool,
+    editor_drag_last: Option<(f32, f32)>,
+    editor_drag_undo_pushed: bool,
+    editor_resizing: Option<(EditorHandle, [f32; 4], Vec<EditorItem>)>,
+    editor_hover_item: Option<u64>,
+    editor_expanded: HashSet<u64>,
+    editor_layer_drag: Option<u64>,
+    editor_layer_drag_undo_pushed: bool,
+    editor_panning: bool,
+    editor_pan_last: Option<(f32, f32)>,
+    editor_png_scale: f32,
 
     scan_gen: u64,
     watch_gen: u64,
@@ -198,6 +248,8 @@ impl SvgStudioApp {
             cx.new(|cx| InputState::new(window, cx).placeholder("Tên thư mục con..."));
 
         let store = AppStore::open();
+        let shortcuts = ShortcutConfig::load(store.as_ref());
+        let focus_handle = cx.focus_handle();
         let render_choice = store
             .as_ref()
             .and_then(|s| s.get("render_backend"))
@@ -288,13 +340,44 @@ impl SvgStudioApp {
             hovered_object: None,
             context_menu: None,
             selected_objects: HashSet::new(),
+            last_selected_object: None,
             hidden_objects: HashSet::new(),
+            soft_deleted_objects: HashSet::new(),
             hide_gen: 0,
             tree_gen: 0,
             visible_objects: Rc::new(Vec::new()),
             collapsed: HashSet::new(),
             object_sizes: Rc::new(Vec::new()),
             object_scroll: VirtualListScrollHandle::new(),
+            focus_handle,
+            shortcuts,
+            capturing_shortcut: None,
+            clipboard: Vec::new(),
+            file_undo_stack: Vec::new(),
+            file_redo_stack: Vec::new(),
+            editor_open: false,
+            editor: EditorState::default(),
+            editor_tree: None,
+            editor_tree_gen: 0,
+            editor_gpu_ok: false,
+            editor_zoom: 1.0,
+            editor_pan_x: 0.0,
+            editor_pan_y: 0.0,
+            editor_canvas_bounds: None,
+            editor_preview_image: None,
+            editor_preview_key: None,
+            editor_preview_in_flight: None,
+            editor_dragging: false,
+            editor_drag_last: None,
+            editor_drag_undo_pushed: false,
+            editor_resizing: None,
+            editor_hover_item: None,
+            editor_expanded: HashSet::new(),
+            editor_layer_drag: None,
+            editor_layer_drag_undo_pushed: false,
+            editor_panning: false,
+            editor_pan_last: None,
+            editor_png_scale: 2.0,
             scan_gen: 0,
             watch_gen: 0,
             scanning: false,
@@ -477,13 +560,80 @@ impl SvgStudioApp {
                             .child("Lựa chọn được lưu tự động; áp dụng cho preview và thumbnail file lớn."),
                     ),
             )
+            .child(self.render_shortcuts_settings(cx))
+            .into_any_element()
+    }
+
+    fn render_shortcuts_settings(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        let border = cx.theme().border;
+        let mut card = v_flex()
+            .w_full()
+            .max_w(px(760.))
+            .gap_3()
+            .p_4()
+            .border_1()
+            .border_color(border)
+            .rounded(cx.theme().radius)
+            .child(div().text_base().child("Phím tắt (Shortcuts)"))
             .child(
                 div()
                     .text_sm()
                     .text_color(muted)
-                    .child("Các mục cài đặt khác sẽ được bổ sung tại đây."),
-            )
-            .into_any_element()
+                    .child("Nhấn vào nút phím tắt rồi bấm tổ hợp phím mới để thay đổi (Esc để hủy). Cấu hình được lưu tự động."),
+            );
+
+        for action in ShortcutAction::ALL {
+            let capturing = self.capturing_shortcut == Some(action);
+            let combo = if capturing {
+                String::from("Nhấn phím mới...")
+            } else {
+                self.shortcuts.get(action).to_string()
+            };
+            let is_default = self.shortcuts.get(action) == action.default_combo();
+            let row = h_flex()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .gap_3()
+                .child(div().text_sm().child(action.label()))
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .child(
+                            Button::new(("shortcut-bind", action as usize))
+                                .small()
+                                .map(|b| if capturing { b.primary() } else { b.outline() })
+                                .label(combo)
+                                .on_click(cx.listener(move |this, _ev: &ClickEvent, _w, cx| {
+                                    this.capturing_shortcut = if this.capturing_shortcut == Some(action) {
+                                        None
+                                    } else {
+                                        Some(action)
+                                    };
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Button::new(("shortcut-reset", action as usize))
+                                .small()
+                                .ghost()
+                                .label("Mặc định")
+                                .disabled(is_default)
+                                .on_click(cx.listener(move |this, _ev: &ClickEvent, _w, cx| {
+                                    this.shortcuts.reset(action);
+                                    this.shortcuts.save(this.store.as_ref(), action);
+                                    if this.capturing_shortcut == Some(action) {
+                                        this.capturing_shortcut = None;
+                                    }
+                                    cx.notify();
+                                })),
+                        ),
+                );
+            card = card.child(row);
+        }
+        card.into_any_element()
     }
 
     fn apply_filter(&mut self, needle: &str) {
@@ -786,6 +936,7 @@ impl SvgStudioApp {
         self.context_menu = None;
         self.selected_objects.clear();
         self.hidden_objects.clear();
+        self.soft_deleted_objects.clear();
         self.hide_gen = self.hide_gen.wrapping_add(1);
         self.visible_objects = Rc::new(Vec::new());
         self.collapsed.clear();
@@ -842,6 +993,7 @@ impl SvgStudioApp {
                         this.doc_gpu_ok = gpu_ok;
                         this.tree_gen = this.tree_gen.wrapping_add(1);
                         this.hidden_objects.clear();
+                        this.soft_deleted_objects.clear();
                         this.collapsed = collapsed;
                         this.visible_objects = Rc::new(visible);
                         this.object_sizes = Rc::new(vec![size(px(100.), px(26.)); vis_n]);
@@ -918,6 +1070,7 @@ impl SvgStudioApp {
         self.context_menu = None;
         self.selected_objects.clear();
         self.hidden_objects.clear();
+        self.soft_deleted_objects.clear();
         self.hide_gen = self.hide_gen.wrapping_add(1);
         self.visible_objects = Rc::new(Vec::new());
         self.collapsed.clear();
@@ -940,14 +1093,27 @@ impl SvgStudioApp {
         false
     }
 
-    fn toggle_visibility(&mut self, id: usize, cx: &mut Context<Self>) {
-        if self.hidden_objects.contains(&id) {
-            self.hidden_objects.remove(&id);
-        } else {
-            self.hidden_objects.insert(id);
+    fn is_soft_deleted(&self, id: usize) -> bool {
+        let Some(doc) = self.doc.as_ref() else {
+            return false;
+        };
+        let mut cur = Some(id);
+        while let Some(i) = cur {
+            if self.soft_deleted_objects.contains(&i) {
+                return true;
+            }
+            cur = doc.objects.get(i).and_then(|o| o.parent);
         }
+        false
+    }
+
+    fn is_excluded(&self, id: usize) -> bool {
+        self.is_hidden(id) || self.is_soft_deleted(id)
+    }
+
+    fn refresh_excluded_preview(&mut self, cx: &mut Context<Self>) {
         if let Some(h) = self.hovered_object {
-            if self.is_hidden(h) {
+            if self.is_excluded(h) {
                 self.hovered_object = None;
             }
         }
@@ -955,7 +1121,8 @@ impl SvgStudioApp {
             cx.notify();
             return;
         };
-        let hidden = self.hidden_objects.clone();
+        let mut excluded = self.hidden_objects.clone();
+        excluded.extend(self.soft_deleted_objects.iter().copied());
         self.hide_gen = self.hide_gen.wrapping_add(1);
         let gen = self.hide_gen;
         let load_gen = self.load_gen;
@@ -964,7 +1131,7 @@ impl SvgStudioApp {
         cx.spawn(async move |this, cx| {
             let tree_res = cx
                 .background_spawn(async move {
-                    let src = doc.source_without_hidden(&hidden);
+                    let src = doc.source_without_hidden(&excluded);
                     let tree = (parser)(&src)?;
                     let gpu_ok = gpu::tree_supported(&tree);
                     Ok::<_, anyhow::Error>((tree, gpu_ok))
@@ -984,10 +1151,13 @@ impl SvgStudioApp {
                         this.highlight_image = None;
                         this.highlight_want = None;
                         this.hovered_object = None;
-                        this.status = if this.hidden_objects.is_empty() {
-                            String::from("Hiển thị tất cả đối tượng")
-                        } else {
-                            format!("Đang ẩn {} đối tượng", this.hidden_objects.len())
+                        let hidden_n = this.hidden_objects.len();
+                        let del_n = this.soft_deleted_objects.len();
+                        this.status = match (hidden_n, del_n) {
+                            (0, 0) => String::from("Hiển thị tất cả đối tượng"),
+                            (h, 0) => format!("Đang ẩn {} đối tượng", h),
+                            (0, d) => format!("Đang đánh dấu xóa mềm {} đối tượng", d),
+                            (h, d) => format!("Đang ẩn {} · chờ xóa {} đối tượng", h, d),
                         };
                     }
                     Err(e) => {
@@ -998,6 +1168,635 @@ impl SvgStudioApp {
             });
         })
         .detach();
+    }
+
+    fn toggle_visibility(&mut self, id: usize, cx: &mut Context<Self>) {
+        if self.hidden_objects.contains(&id) {
+            self.hidden_objects.remove(&id);
+        } else {
+            self.hidden_objects.insert(id);
+        }
+        self.refresh_excluded_preview(cx);
+    }
+
+    fn push_file_undo(&mut self, entry: FileHistoryEntry) {
+        self.file_undo_stack.push(entry);
+        if self.file_undo_stack.len() > 50 {
+            self.file_undo_stack.remove(0);
+        }
+        self.file_redo_stack.clear();
+    }
+
+    fn toggle_soft_delete(&mut self, id: usize, cx: &mut Context<Self>) {
+        let before = self.soft_deleted_objects.clone();
+        if self.soft_deleted_objects.contains(&id) {
+            self.soft_deleted_objects.remove(&id);
+        } else {
+            self.soft_deleted_objects.insert(id);
+        }
+        if let Some(path) = self.selected_file.clone() {
+            self.push_file_undo(FileHistoryEntry::SoftDelete {
+                path,
+                before,
+                after: self.soft_deleted_objects.clone(),
+            });
+        }
+        self.refresh_excluded_preview(cx);
+    }
+
+    fn soft_delete_selected(&mut self, cx: &mut Context<Self>) {
+        if self.selected_objects.is_empty() {
+            return;
+        }
+        let before = self.soft_deleted_objects.clone();
+        let all_marked = self
+            .selected_objects
+            .iter()
+            .all(|id| self.soft_deleted_objects.contains(id));
+        if all_marked {
+            for id in &self.selected_objects {
+                self.soft_deleted_objects.remove(id);
+            }
+        } else {
+            self.soft_deleted_objects
+                .extend(self.selected_objects.iter().copied());
+        }
+        if let Some(path) = self.selected_file.clone() {
+            self.push_file_undo(FileHistoryEntry::SoftDelete {
+                path,
+                before,
+                after: self.soft_deleted_objects.clone(),
+            });
+        }
+        self.refresh_excluded_preview(cx);
+    }
+
+    fn commit_soft_deleted(&mut self, cx: &mut Context<Self>) {
+        let (Some(doc), Some(path)) = (self.doc.clone(), self.selected_file.clone()) else {
+            return;
+        };
+        if self.soft_deleted_objects.is_empty() {
+            return;
+        }
+        let removed_count = self.soft_deleted_objects.len();
+        let before_src = doc.source.clone();
+        let new_src = doc.source_without_hidden(&self.soft_deleted_objects);
+        self.push_file_undo(FileHistoryEntry::FileContent {
+            path: path.clone(),
+            before: before_src,
+            after: new_src.clone(),
+            desc: format!("Xóa {} đối tượng", removed_count),
+        });
+        self.apply_file_source_edit(
+            path,
+            new_src,
+            format!("Đã xóa {} đối tượng khỏi file", removed_count),
+            cx,
+        );
+    }
+
+    fn apply_file_source_edit(
+        &mut self,
+        path: PathBuf,
+        new_src: String,
+        ok_status: String,
+        cx: &mut Context<Self>,
+    ) {
+        let gen = self.load_gen;
+        let parser = self.parser.clone();
+        self.status = String::from("Đang cập nhật file SVG...");
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let path2 = path.clone();
+            let result = cx
+                .background_spawn(async move {
+                    std::fs::write(&path2, &new_src).map_err(anyhow::Error::from)?;
+                    let bytes = new_src.len() as u64;
+                    let new_doc = SvgDoc::from_source(path2, new_src)?;
+                    let tree = (parser)(&new_doc.source)?;
+                    let gpu_ok = gpu::tree_supported(&tree);
+                    Ok::<_, anyhow::Error>((new_doc, tree, gpu_ok, bytes))
+                })
+                .await;
+
+            let _ = this.update(cx, |this, cx| {
+                if this.load_gen != gen {
+                    return;
+                }
+                match result {
+                    Ok((new_doc, tree, gpu_ok, bytes)) => {
+                        this.thumbs.remove(&path);
+                        if this.selected_file.as_ref() == Some(&path) {
+                            let n = new_doc.objects.len();
+                            this.file_bytes = Some(bytes);
+                            this.selected_file_sig = file_sig(&path);
+                            let doc_arc = Arc::new(new_doc);
+                            let collapsed: HashSet<usize> = if n > 200 {
+                                doc_arc
+                                    .objects
+                                    .iter()
+                                    .enumerate()
+                                    .filter(|(_, o)| !o.children.is_empty())
+                                    .map(|(i, _)| i)
+                                    .collect()
+                            } else {
+                                HashSet::new()
+                            };
+                            let visible = rebuild_visible(&doc_arc, &collapsed);
+                            let vis_n = visible.len();
+                            this.doc = Some(doc_arc.clone());
+                            this.tree = Some(Arc::new(tree));
+                            this.doc_gpu_ok = gpu_ok;
+                            this.tree_gen = this.tree_gen.wrapping_add(1);
+                            this.hidden_objects.clear();
+                            this.soft_deleted_objects.clear();
+                            this.collapsed = collapsed;
+                            this.visible_objects = Rc::new(visible);
+                            this.object_sizes = Rc::new(vec![size(px(100.), px(26.)); vis_n]);
+                            this.selected_objects.clear();
+                            this.last_selected_object = None;
+                            this.hovered_object = None;
+                            this.context_menu = None;
+                            this.preview_key = None;
+                            this.highlight_key = None;
+                            this.highlight_image = None;
+                            this.highlight_want = None;
+
+                            let bbox_doc = doc_arc;
+                            let bbox_parser = this.parser.clone();
+                            let bbox_gen = gen;
+                            cx.spawn(async move |this, cx| {
+                                cx.background_spawn(async move {
+                                    for id in 0..bbox_doc.objects.len() {
+                                        bbox_doc.compute_bbox_simple(id, bbox_parser.as_ref());
+                                    }
+                                })
+                                .await;
+                                let _ = this.update(cx, |this, cx| {
+                                    if this.load_gen == bbox_gen {
+                                        cx.notify();
+                                    }
+                                });
+                            })
+                            .detach();
+                        }
+                        this.status = ok_status;
+                    }
+                    Err(e) => {
+                        this.status = format!("Lỗi cập nhật file: {}", e);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn undo(&mut self, cx: &mut Context<Self>) {
+        if self.editor_open {
+            if self.editor.undo() {
+                self.sync_editor_tree(cx);
+                self.status = String::from("Hoàn tác trong Editor");
+            } else {
+                self.status = String::from("Không có thao tác để hoàn tác");
+            }
+            cx.notify();
+            return;
+        }
+        let Some(entry) = self.file_undo_stack.pop() else {
+            self.status = String::from("Không có thao tác file để hoàn tác");
+            cx.notify();
+            return;
+        };
+        self.file_redo_stack.push(entry.clone());
+        match entry {
+            FileHistoryEntry::SoftDelete { path, before, .. } => {
+                if self.selected_file.as_ref() == Some(&path) {
+                    self.soft_deleted_objects = before;
+                    self.refresh_excluded_preview(cx);
+                } else {
+                    self.status = String::from("Đã hoàn tác đánh dấu xóa mềm");
+                    cx.notify();
+                }
+            }
+            FileHistoryEntry::FileContent {
+                path, before, desc, ..
+            } => {
+                self.apply_file_source_edit(path, before, format!("Hoàn tác: {}", desc), cx);
+            }
+        }
+    }
+
+    fn redo(&mut self, cx: &mut Context<Self>) {
+        if self.editor_open {
+            if self.editor.redo() {
+                self.sync_editor_tree(cx);
+                self.status = String::from("Làm lại trong Editor");
+            } else {
+                self.status = String::from("Không có thao tác để làm lại");
+            }
+            cx.notify();
+            return;
+        }
+        let Some(entry) = self.file_redo_stack.pop() else {
+            self.status = String::from("Không có thao tác file để làm lại");
+            cx.notify();
+            return;
+        };
+        self.file_undo_stack.push(entry.clone());
+        match entry {
+            FileHistoryEntry::SoftDelete { path, after, .. } => {
+                if self.selected_file.as_ref() == Some(&path) {
+                    self.soft_deleted_objects = after;
+                    self.refresh_excluded_preview(cx);
+                } else {
+                    self.status = String::from("Đã làm lại đánh dấu xóa mềm");
+                    cx.notify();
+                }
+            }
+            FileHistoryEntry::FileContent {
+                path, after, desc, ..
+            } => {
+                self.apply_file_source_edit(path, after, format!("Làm lại: {}", desc), cx);
+            }
+        }
+    }
+
+    fn copy_selected_objects(&mut self, cx: &mut Context<Self>) {
+        let Some(doc) = self.doc.clone() else {
+            return;
+        };
+        let ids = self.export_ids();
+        if ids.is_empty() {
+            self.status = String::from("Chưa chọn đối tượng để copy");
+            cx.notify();
+            return;
+        }
+        let parser = self.parser.clone();
+        let paste_key = self.shortcuts.get(ShortcutAction::Paste).to_string();
+        cx.spawn(async move |this, cx| {
+            let copied = cx
+                .background_spawn(async move {
+                    editor::copy_objects_from_doc(&doc, &ids, parser.as_ref())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if copied.is_empty() {
+                    this.status = String::from("Không copy được đối tượng đã chọn");
+                } else {
+                    let n = copied.len();
+                    this.clipboard = copied;
+                    this.status = format!(
+                        "Đã copy {} đối tượng (nhấn {} để paste vào Editor)",
+                        n, paste_key
+                    );
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn paste_to_editor(&mut self, cx: &mut Context<Self>) {
+        if self.clipboard.is_empty() {
+            self.status = String::from("Clipboard trống — hãy Copy đối tượng từ file SVG trước");
+            cx.notify();
+            return;
+        }
+        self.editor_open = true;
+        self.settings_open = false;
+        self.context_menu = None;
+        self.left_menu = None;
+        let pasted = self.editor.paste_items(&self.clipboard);
+        self.sync_editor_tree(cx);
+        self.status = format!("Đã paste {} đối tượng vào Editor", pasted.len());
+        cx.notify();
+    }
+
+    fn sync_editor_tree(&mut self, cx: &mut Context<Self>) {
+        let gen = self.editor.gen;
+        if self.editor.items.is_empty() {
+            self.editor_tree = None;
+            self.editor_tree_gen = gen;
+            self.editor_preview_image = None;
+            self.editor_preview_key = None;
+            return;
+        }
+        let svg_src = self.editor.to_svg_string();
+        let parser = self.parser.clone();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_spawn(async move {
+                    let tree = (parser)(&svg_src)?;
+                    let gpu_ok = gpu::tree_supported(&tree);
+                    Ok::<_, anyhow::Error>((tree, gpu_ok))
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.editor.gen != gen {
+                    return;
+                }
+                match res {
+                    Ok((tree, gpu_ok)) => {
+                        this.editor_tree = Some(Arc::new(tree));
+                        this.editor_gpu_ok = gpu_ok;
+                        this.editor_tree_gen = gen;
+                        this.editor_preview_key = None;
+                    }
+                    Err(e) => {
+                        this.status = format!("Lỗi dựng Editor SVG: {}", e);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn request_editor_preview(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if !self.editor_open {
+            return;
+        }
+        let Some(tree) = self.editor_tree.as_ref() else {
+            return;
+        };
+        let Some(bounds) = self.editor_canvas_bounds else {
+            return;
+        };
+        let bw = f32::from(bounds.size.width);
+        let bh = f32::from(bounds.size.height);
+        if bw < 4.0 || bh < 4.0 {
+            return;
+        }
+        let cw = self.editor.canvas_w.max(1.0);
+        let ch = self.editor.canvas_h.max(1.0);
+        let fit = (bw / cw).min(bh / ch) * 0.90;
+        let scale = (fit * self.editor_zoom).max(0.001);
+        let sf = window.scale_factor();
+        let s_dev = (scale * sf).max(0.001);
+        let pw = ((bw * sf).ceil() as u32).max(1);
+        let ph = ((bh * sf).ceil() as u32).max(1);
+        let tx = (bw / 2.0 + self.editor_pan_x - (cw / 2.0) * scale) * sf;
+        let ty = (bh / 2.0 + self.editor_pan_y - (ch / 2.0) * scale) * sf;
+        let key = PreviewKey {
+            path: PathBuf::from("__editor__"),
+            bw: (bw * 10.0).round() as i32,
+            bh: (bh * 10.0).round() as i32,
+            zoom: (self.editor_zoom * 1000.0).round() as i32,
+            pan_x: (self.editor_pan_x * 10.0).round() as i32,
+            pan_y: (self.editor_pan_y * 10.0).round() as i32,
+            sf: (sf * 1000.0).round() as i32,
+            tree_gen: self.editor_tree_gen,
+        };
+        if self.editor_preview_key.as_ref() == Some(&key) {
+            return;
+        }
+        if self.editor_preview_in_flight.is_some() {
+            return;
+        }
+
+        let tree = tree.clone();
+        let use_gpu = self.editor_gpu_ok;
+        self.editor_preview_in_flight = Some(key.clone());
+        cx.spawn(async move |this, cx| {
+            let key2 = key.clone();
+            let result = cx
+                .background_spawn(async move {
+                    if use_gpu {
+                        if let Some(r) = gpu::render_svg_view(&tree, pw, ph, s_dev, tx, ty) {
+                            return Some(r);
+                        }
+                    }
+                    let pixmap = render::render_view(&tree, pw, ph, s_dev, tx, ty)?;
+                    let pw2 = pixmap.width();
+                    let ph2 = pixmap.height();
+                    let img = render::pixmap_to_render_image(pixmap)?;
+                    Some((img, [pw2, ph2]))
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if key2.tree_gen != this.editor_tree_gen {
+                    this.editor_preview_in_flight = None;
+                    cx.notify();
+                    return;
+                }
+                this.editor_preview_in_flight = None;
+                if let Some((img, _)) = result {
+                    this.editor_preview_image = Some(img);
+                    this.editor_preview_key = Some(key2);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn export_editor_svg(&mut self, cx: &mut Context<Self>) {
+        if self.editor.items.is_empty() {
+            self.status = String::from("Editor đang trống");
+            cx.notify();
+            return;
+        }
+        let svg_str = self.editor.to_svg_string();
+        let default_dir = self.folder.clone();
+        cx.spawn(async move |this, cx| {
+            let out = cx
+                .background_spawn(async move {
+                    let mut dlg = rfd::FileDialog::new()
+                        .set_file_name("editor-export.svg")
+                        .add_filter("SVG", &["svg"]);
+                    if let Some(dir) = default_dir {
+                        dlg = dlg.set_directory(dir);
+                    }
+                    let Some(path) = dlg.save_file() else {
+                        return Ok::<_, anyhow::Error>(None);
+                    };
+                    std::fs::write(&path, svg_str)?;
+                    Ok(Some(path))
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match out {
+                    Ok(Some(p)) => {
+                        this.status = format!("Đã xuất SVG -> {}", p.display());
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        this.status = format!("Lỗi xuất SVG: {}", e);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn export_editor_png(&mut self, cx: &mut Context<Self>) {
+        if self.editor.items.is_empty() {
+            self.status = String::from("Editor đang trống");
+            cx.notify();
+            return;
+        }
+        let svg_str = self.editor.to_svg_string();
+        let cw = self.editor.canvas_w;
+        let ch = self.editor.canvas_h;
+        let scale = self.editor_png_scale;
+        let parser = self.parser.clone();
+        let default_dir = self.folder.clone();
+        cx.spawn(async move |this, cx| {
+            let out = cx
+                .background_spawn(async move {
+                    let mut dlg = rfd::FileDialog::new()
+                        .set_file_name("editor-export.png")
+                        .add_filter("PNG", &["png"]);
+                    if let Some(dir) = default_dir {
+                        dlg = dlg.set_directory(dir);
+                    }
+                    let Some(path) = dlg.save_file() else {
+                        return Ok::<_, anyhow::Error>(None);
+                    };
+                    let tree = (parser)(&svg_str)?;
+                    let max_dim = (cw.max(ch) * scale).clamp(64.0, 8192.0);
+                    let pixmap = render::render_pixmap(&tree, scale, max_dim)
+                        .ok_or_else(|| anyhow::anyhow!("Không thể rasterize PNG"))?;
+                    pixmap
+                        .save_png(&path)
+                        .map_err(|e| anyhow::anyhow!("Lỗi lưu PNG: {}", e))?;
+                    Ok(Some(path))
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match out {
+                    Ok(Some(p)) => {
+                        this.status = format!("Đã xuất PNG ({}x) -> {}", scale, p.display());
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        this.status = format!("Lỗi xuất PNG: {}", e);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn select_object_in_tree(
+        &mut self,
+        id: usize,
+        shift: bool,
+        ctrl: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if shift {
+            if let Some(anchor) = self.last_selected_object {
+                let pos_a = self.visible_objects.iter().position(|&x| x == anchor);
+                let pos_b = self.visible_objects.iter().position(|&x| x == id);
+                if let (Some(a), Some(b)) = (pos_a, pos_b) {
+                    let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+                    if !ctrl {
+                        self.selected_objects.clear();
+                    }
+                    for &obj_id in &self.visible_objects[lo..=hi] {
+                        self.selected_objects.insert(obj_id);
+                    }
+                    cx.notify();
+                    return;
+                }
+            }
+        }
+        if ctrl {
+            if !self.selected_objects.insert(id) {
+                self.selected_objects.remove(&id);
+            }
+        } else {
+            self.selected_objects.clear();
+            self.selected_objects.insert(id);
+        }
+        self.last_selected_object = Some(id);
+        cx.notify();
+    }
+
+    fn on_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings_open {
+            if let Some(action) = self.capturing_shortcut {
+                if ev.keystroke.key.eq_ignore_ascii_case("escape") {
+                    self.capturing_shortcut = None;
+                    cx.notify();
+                    return;
+                }
+                if let Some(combo) = shortcuts::format_keystroke(&ev.keystroke) {
+                    self.shortcuts.set(action, combo);
+                    self.shortcuts.save(self.store.as_ref(), action);
+                    self.capturing_shortcut = None;
+                    cx.notify();
+                }
+                return;
+            }
+        }
+
+        if self.filter_input.focus_handle(cx).is_focused(window)
+            || self.folder_name_input.focus_handle(cx).is_focused(window)
+        {
+            return;
+        }
+
+        match self.shortcuts.match_keystroke(&ev.keystroke) {
+            Some(ShortcutAction::Copy) => {
+                if !self.editor_open && !self.settings_open {
+                    self.copy_selected_objects(cx);
+                }
+            }
+            Some(ShortcutAction::Paste) => {
+                if !self.settings_open {
+                    self.paste_to_editor(cx);
+                }
+            }
+            Some(ShortcutAction::SelectAll) => {
+                if self.settings_open {
+                    return;
+                }
+                if self.editor_open {
+                    self.editor.selected = self.editor.items.iter().map(|i| i.id).collect();
+                    self.editor.last_selected = self.editor.items.last().map(|i| i.id);
+                    self.status = format!("Đã chọn tất cả {} đối tượng trong Editor", self.editor.selected.len());
+                    cx.notify();
+                } else if let Some(d) = &self.doc {
+                    self.selected_objects = (0..d.objects.len())
+                        .filter(|&id| !self.is_excluded(id))
+                        .collect();
+                    self.status = format!("Đã chọn tất cả {} đối tượng", self.selected_objects.len());
+                    cx.notify();
+                }
+            }
+            Some(ShortcutAction::Undo) => {
+                if !self.settings_open {
+                    self.undo(cx);
+                }
+            }
+            Some(ShortcutAction::Redo) => {
+                if !self.settings_open {
+                    self.redo(cx);
+                }
+            }
+            Some(ShortcutAction::Delete) => {
+                if self.settings_open {
+                    return;
+                }
+                if self.editor_open {
+                    let n = self.editor.delete_selected();
+                    if n > 0 {
+                        self.sync_editor_tree(cx);
+                        self.status = format!("Đã xóa {} đối tượng khỏi Editor", n);
+                        cx.notify();
+                    }
+                } else if !self.selected_objects.is_empty() {
+                    self.soft_delete_selected(cx);
+                }
+            }
+            None => {}
+        }
     }
 
     fn rebuild_tree_rows(&mut self) {
@@ -1130,7 +1929,7 @@ impl SvgStudioApp {
         let doc = self.doc.as_ref()?;
         let scale = self.view_scale(bw, bh)?.0;
         for id in (0..doc.objects.len()).rev() {
-            if !is_drawable_tag(&doc.objects[id].tag) || self.is_hidden(id) {
+            if !is_drawable_tag(&doc.objects[id].tag) || self.is_excluded(id) {
                 continue;
             }
             let Some(b) = doc.cached_bbox(id) else {
@@ -1202,7 +2001,7 @@ impl SvgStudioApp {
         };
         let mut out = Vec::new();
         for id in 0..doc.objects.len() {
-            if !is_drawable_tag(&doc.objects[id].tag) || self.is_hidden(id) {
+            if !is_drawable_tag(&doc.objects[id].tag) || self.is_excluded(id) {
                 continue;
             }
             if let Some(bb) = doc.cached_bbox(id) {
@@ -1245,7 +2044,7 @@ impl SvgStudioApp {
                 out.push(id);
             }
         }
-        out.retain(|&id| !self.is_hidden(id));
+        out.retain(|&id| !self.is_excluded(id));
         out
     }
 
@@ -1362,10 +2161,10 @@ impl SvgStudioApp {
 
         let mut selected: Vec<usize> = self.selected_objects.iter().copied().collect();
         selected.sort_unstable();
-        selected.retain(|&id| id < doc.objects.len() && !self.is_hidden(id));
+        selected.retain(|&id| id < doc.objects.len() && !self.is_excluded(id));
         let hovered = self
             .hovered_object
-            .filter(|h| !self.selected_objects.contains(h) && !self.is_hidden(*h));
+            .filter(|h| !self.selected_objects.contains(h) && !self.is_excluded(*h));
         if selected.is_empty() && hovered.is_none() {
             self.highlight_want = None;
             if self.highlight_image.is_some() || self.highlight_key.is_some() {
@@ -1839,12 +2638,68 @@ impl SvgStudioApp {
                     .icon(IconName::Maximize2)
                     .label("Fit")
                     .on_click(cx.listener(|this, _ev: &ClickEvent, _w, cx| {
-                        this.zoom = 1.0;
-                        this.pan_x = 0.0;
-                        this.pan_y = 0.0;
+                        if this.editor_open {
+                            this.editor_zoom = 1.0;
+                            this.editor_pan_x = 0.0;
+                            this.editor_pan_y = 0.0;
+                        } else {
+                            this.zoom = 1.0;
+                            this.pan_x = 0.0;
+                            this.pan_y = 0.0;
+                        }
                         cx.notify();
                     })),
             )
+            .child(
+                Button::new("undo-btn")
+                    .ghost()
+                    .label("Undo")
+                    .tooltip(format!("Hoàn tác ({})", self.shortcuts.get(ShortcutAction::Undo)))
+                    .disabled(if self.editor_open {
+                        self.editor.undo_stack.is_empty()
+                    } else {
+                        self.file_undo_stack.is_empty()
+                    })
+                    .on_click(cx.listener(|this, _ev: &ClickEvent, _w, cx| {
+                        this.undo(cx);
+                    })),
+            )
+            .child(
+                Button::new("redo-btn")
+                    .ghost()
+                    .label("Redo")
+                    .tooltip(format!("Làm lại ({})", self.shortcuts.get(ShortcutAction::Redo)))
+                    .disabled(if self.editor_open {
+                        self.editor.redo_stack.is_empty()
+                    } else {
+                        self.file_redo_stack.is_empty()
+                    })
+                    .on_click(cx.listener(|this, _ev: &ClickEvent, _w, cx| {
+                        this.redo(cx);
+                    })),
+            )
+            .child({
+                let ed_count = self.editor.items.len();
+                let label = if ed_count > 0 {
+                    format!("Editor ({})", ed_count)
+                } else {
+                    String::from("Editor")
+                };
+                Button::new("toggle-editor")
+                    .map(|b| if self.editor_open { b.primary() } else { b.outline() })
+                    .icon(IconName::Layers)
+                    .label(label)
+                    .on_click(cx.listener(|this, _ev: &ClickEvent, _w, cx| {
+                        this.editor_open = !this.editor_open;
+                        this.settings_open = false;
+                        this.context_menu = None;
+                        this.left_menu = None;
+                        if this.editor_open {
+                            this.sync_editor_tree(cx);
+                        }
+                        cx.notify();
+                    }))
+            })
             .child(
                 Button::new("merge-files")
                     .outline()
@@ -1981,6 +2836,7 @@ impl SvgStudioApp {
                     .items_center()
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _ev: &ClickEvent, _w, cx| {
+                        this.editor_open = false;
                         this.open_file(p_click.clone(), cx);
                     }))
                     .on_mouse_down(
@@ -2514,13 +3370,49 @@ impl SvgStudioApp {
         } else if let (Some(image), Some(bounds)) = (self.preview_image.clone(), self.canvas_bounds) {
             let bw = f32::from(bounds.size.width);
             let bh = f32::from(bounds.size.height);
+            let (mut img_left, mut img_top, mut img_w, mut img_h) = (0.0_f32, 0.0_f32, bw, bh);
+            if let (Some(pk), Some(doc)) = (self.preview_key.as_ref(), self.doc.as_ref()) {
+                if pk.tree_gen == self.tree_gen
+                    && self.selected_file.as_ref() == Some(&pk.path)
+                {
+                    let bw_old = (pk.bw as f32) / 10.0;
+                    let bh_old = (pk.bh as f32) / 10.0;
+                    let zoom_old = (pk.zoom as f32) / 1000.0;
+                    let pan_x_old = (pk.pan_x as f32) / 10.0;
+                    let pan_y_old = (pk.pan_y as f32) / 10.0;
+                    let fit_old = (bw_old / doc.width.max(1.0))
+                        .min(bh_old / doc.height.max(1.0))
+                        * 0.92;
+                    let scale_old = (fit_old * zoom_old).max(0.001);
+                    let fit_new = (bw / doc.width.max(1.0))
+                        .min(bh / doc.height.max(1.0))
+                        * 0.92;
+                    let scale_new = (fit_new * self.zoom).max(0.001);
+                    let ratio = scale_new / scale_old;
+                    let l = (bw / 2.0 + self.pan_x) - (bw_old / 2.0 + pan_x_old) * ratio;
+                    let t = (bh / 2.0 + self.pan_y) - (bh_old / 2.0 + pan_y_old) * ratio;
+                    let w = bw_old * ratio;
+                    let h = bh_old * ratio;
+                    if (ratio - 1.0).abs() > 1e-4
+                        || l.abs() > 0.05
+                        || t.abs() > 0.05
+                        || (w - bw).abs() > 0.1
+                        || (h - bh).abs() > 0.1
+                    {
+                        img_left = l;
+                        img_top = t;
+                        img_w = w;
+                        img_h = h;
+                    }
+                }
+            }
             area = area.child(
                 img(image)
                     .absolute()
-                    .left(px(0.))
-                    .top(px(0.))
-                    .w(px(bw))
-                    .h(px(bh))
+                    .left(px(img_left))
+                    .top(px(img_top))
+                    .w(px(img_w))
+                    .h(px(img_h))
                     .object_fit(ObjectFit::Fill),
             );
             if self.preview_in_flight.is_some() {
@@ -2685,10 +3577,16 @@ impl SvgStudioApp {
         let is_group = !obj.children.is_empty();
         let collapsed = self.collapsed.contains(&id);
         let checked = self.selected_objects.contains(&id);
-        let text = format!("{} [{}]", label, tag);
+        let hidden_effective = self.is_hidden(id);
+        let soft_deleted_effective = self.is_soft_deleted(id);
+        let text = if soft_deleted_effective {
+            format!("[xóa] {} [{}]", label, tag)
+        } else {
+            format!("{} [{}]", label, tag)
+        };
 
         let muted = cx.theme().muted_foreground;
-        let hidden_effective = self.is_hidden(id);
+        let danger = cx.theme().danger;
         let toggle: AnyElement = if is_group {
             Button::new(("obj-toggle", id))
                 .ghost()
@@ -2727,6 +3625,28 @@ impl SvgStudioApp {
                 this.toggle_visibility(id, cx);
             }));
 
+        let soft_del_btn = Button::new(("obj-soft-del", id))
+            .ghost()
+            .small()
+            .icon(if soft_deleted_effective {
+                IconName::Close
+            } else {
+                IconName::Trash
+            })
+            .tooltip(if soft_deleted_effective {
+                "Khôi phục đối tượng"
+            } else {
+                "Xóa mềm đối tượng"
+            })
+            .accessibility_label(if soft_deleted_effective {
+                "Khôi phục đối tượng"
+            } else {
+                "Xóa mềm đối tượng"
+            })
+            .on_click(cx.listener(move |this, _ev: &ClickEvent, _w, cx| {
+                this.toggle_soft_delete(id, cx);
+            }));
+
         h_flex()
             .id(("obj-row", id))
             .w_full()
@@ -2737,6 +3657,22 @@ impl SvgStudioApp {
             .rounded(cx.theme().radius)
             .when(checked, |r| r.bg(cx.theme().accent))
             .hover(|s| s.bg(cx.theme().secondary))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, ev: &MouseDownEvent, _w, cx| {
+                    this.left_menu = None;
+                    if !this.selected_objects.contains(&id) {
+                        this.selected_objects.clear();
+                        this.selected_objects.insert(id);
+                        this.last_selected_object = Some(id);
+                    }
+                    this.context_menu = Some(ContextMenuState {
+                        pos: (f32::from(ev.position.x), f32::from(ev.position.y)),
+                        object: id,
+                    });
+                    cx.notify();
+                }),
+            )
             .child(toggle)
             .child(
                 Checkbox::new(("obj-check", id))
@@ -2753,14 +3689,28 @@ impl SvgStudioApp {
             )
             .child(
                 div()
+                    .id(("obj-label", id))
                     .flex_1()
                     .min_w_0()
                     .truncate()
+                    .cursor_pointer()
                     .text_sm()
-                    .when(hidden_effective, |d| d.text_color(muted))
+                    .when(soft_deleted_effective, |d| d.text_color(danger))
+                    .when(!soft_deleted_effective && hidden_effective, |d| {
+                        d.text_color(muted)
+                    })
+                    .on_click(cx.listener(move |this, ev: &ClickEvent, _w, cx| {
+                        this.select_object_in_tree(
+                            id,
+                            ev.modifiers().shift,
+                            ev.modifiers().control || ev.modifiers().platform,
+                            cx,
+                        );
+                    }))
                     .child(text),
             )
             .child(hide_btn)
+            .child(soft_del_btn)
             .into_any_element()
     }
 
@@ -2778,6 +3728,7 @@ impl SvgStudioApp {
         };
         let visible_count = self.visible_objects.len();
         let selected_count = self.selected_objects.len();
+        let soft_del_count = self.soft_deleted_objects.len();
         let has_sel = selected_count > 0;
         let muted = cx.theme().muted_foreground;
 
@@ -2814,14 +3765,22 @@ impl SvgStudioApp {
                         div()
                             .text_size(px(10.))
                             .text_color(muted)
-                            .child(format!(
-                                "{} đối tượng · {} hiển thị · {} chọn",
-                                count, visible_count, selected_count
-                            )),
+                            .child(if soft_del_count > 0 {
+                                format!(
+                                    "{} đối tượng · {} hiển thị · {} chọn · {} chờ xóa",
+                                    count, visible_count, selected_count, soft_del_count
+                                )
+                            } else {
+                                format!(
+                                    "{} đối tượng · {} hiển thị · {} chọn",
+                                    count, visible_count, selected_count
+                                )
+                            }),
                     ),
             )
             .child(
                 h_flex()
+                    .flex_wrap()
                     .gap_1()
                     .items_center()
                     .child(
@@ -2895,6 +3854,35 @@ impl SvgStudioApp {
                             .on_click(cx.listener(|this, _ev: &ClickEvent, _w, cx| {
                                 this.export_split(cx);
                             })),
+                    )
+                    .child(
+                        Button::new("soft-delete-selected")
+                            .small()
+                            .outline()
+                            .icon(IconName::Trash)
+                            .tooltip("Đánh dấu xóa mềm các đối tượng đã chọn")
+                            .accessibility_label("Xóa mềm đối tượng đã chọn")
+                            .disabled(!has_sel)
+                            .on_click(cx.listener(|this, _ev: &ClickEvent, _w, cx| {
+                                this.soft_delete_selected(cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("commit-soft-delete")
+                            .small()
+                            .danger()
+                            .icon(IconName::Trash)
+                            .label(if soft_del_count > 0 {
+                                format!("Xóa ({})", soft_del_count)
+                            } else {
+                                String::from("Xóa")
+                            })
+                            .tooltip("Xóa vĩnh viễn các đối tượng đã đánh dấu khỏi file SVG")
+                            .accessibility_label("Xóa khỏi file")
+                            .disabled(soft_del_count == 0)
+                            .on_click(cx.listener(|this, _ev: &ClickEvent, _w, cx| {
+                                this.commit_soft_deleted(cx);
+                            })),
                     ),
             );
 
@@ -2914,16 +3902,846 @@ impl SvgStudioApp {
             .into_any_element()
     }
 
-    fn render_context_menu(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn editor_view_scale(&self, bw: f32, bh: f32) -> (f32, f32, f32) {
+        let cw = self.editor.canvas_w.max(1.0);
+        let ch = self.editor.canvas_h.max(1.0);
+        let fit = (bw / cw).min(bh / ch) * 0.90;
+        let scale = (fit * self.editor_zoom).max(0.001);
+        (scale, cw / 2.0, ch / 2.0)
+    }
+
+    fn editor_local_from_window(&self, wx: f32, wy: f32) -> Option<(f32, f32)> {
+        let b = self.editor_canvas_bounds?;
+        Some((wx - f32::from(b.origin.x), wy - f32::from(b.origin.y)))
+    }
+
+    fn editor_doc_from_local(&self, lx: f32, ly: f32, bw: f32, bh: f32) -> (f32, f32) {
+        let (scale, dcx, dcy) = self.editor_view_scale(bw, bh);
+        (
+            dcx + (lx - bw / 2.0 - self.editor_pan_x) / scale,
+            dcy + (ly - bh / 2.0 - self.editor_pan_y) / scale,
+        )
+    }
+
+    fn render_editor_center(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let canvas_bg = cx.theme().secondary;
+        let muted = cx.theme().muted_foreground;
+        let border = cx.theme().border;
+        let entity = cx.entity().clone();
+
+        let mut area = div()
+            .id("editor-area")
+            .relative()
+            .size_full()
+            .min_h_0()
+            .overflow_hidden()
+            .bg(canvas_bg)
+            .cursor(if self.editor_dragging {
+                CursorStyle::ClosedHand
+            } else if self.editor_hover_item.is_some() {
+                CursorStyle::OpenHand
+            } else {
+                CursorStyle::Arrow
+            })
+            .on_prepaint(move |bounds, window, cx| {
+                let changed = entity.update(cx, |this, _| {
+                    let old = this.editor_canvas_bounds;
+                    this.editor_canvas_bounds = Some(bounds);
+                    match old {
+                        Some(b) => b.size != bounds.size,
+                        None => true,
+                    }
+                });
+                if changed {
+                    let weak = entity.downgrade();
+                    window.on_next_frame(move |_, cx| {
+                        if let Some(e) = weak.upgrade() {
+                            e.update(cx, |_, cx| cx.notify());
+                        }
+                    });
+                }
+            })
+            .on_scroll(cx.listener(|this, ev: &ScrollEvent, _w, cx| {
+                let dy: f32 = match ev.delta {
+                    ScrollDelta::Pixels(p) => f32::from(p.y),
+                    ScrollDelta::Lines(p) => p.y * 24.0,
+                };
+                if dy.abs() <= 0.01 {
+                    return;
+                }
+                let Some(b) = this.editor_canvas_bounds else {
+                    return;
+                };
+                let (bw, bh) = (f32::from(b.size.width), f32::from(b.size.height));
+                let Some(local) =
+                    this.editor_local_from_window(f32::from(ev.position.x), f32::from(ev.position.y))
+                else {
+                    return;
+                };
+                let (old_scale, dcx, dcy) = this.editor_view_scale(bw, bh);
+                let factor = (1.0 + dy * 0.0018).clamp(0.5, 1.6);
+                let new_zoom = (this.editor_zoom * factor).clamp(0.1, 40.0);
+                if (new_zoom - this.editor_zoom).abs() < f32::EPSILON {
+                    return;
+                }
+                let new_scale = old_scale * (new_zoom / this.editor_zoom);
+                let ux = dcx + (local.0 - bw / 2.0 - this.editor_pan_x) / old_scale;
+                let uy = dcy + (local.1 - bh / 2.0 - this.editor_pan_y) / old_scale;
+                this.editor_pan_x = local.0 - bw / 2.0 - (ux - dcx) * new_scale;
+                this.editor_pan_y = local.1 - bh / 2.0 - (uy - dcy) * new_scale;
+                this.editor_zoom = new_zoom;
+                cx.notify();
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, ev: &MouseDownEvent, _w, cx| {
+                    let Some(b) = this.editor_canvas_bounds else {
+                        return;
+                    };
+                    let (bw, bh) = (f32::from(b.size.width), f32::from(b.size.height));
+                    let Some(local) = this.editor_local_from_window(
+                        f32::from(ev.position.x),
+                        f32::from(ev.position.y),
+                    ) else {
+                        return;
+                    };
+                    let (dx, dy) = this.editor_doc_from_local(local.0, local.1, bw, bh);
+                    let add = ev.modifiers.control || ev.modifiers.shift;
+                    if let Some(hit_id) = this.editor.hit_test(dx, dy) {
+                        if add {
+                            if !this.editor.selected.insert(hit_id) {
+                                this.editor.selected.remove(&hit_id);
+                            } else {
+                                this.editor.last_selected = Some(hit_id);
+                            }
+                        } else if !this.editor.selected.contains(&hit_id) {
+                            this.editor.selected.clear();
+                            this.editor.selected.insert(hit_id);
+                            this.editor.last_selected = Some(hit_id);
+                        }
+                        if this.editor.selected.contains(&hit_id) {
+                            this.editor_dragging = true;
+                            this.editor_drag_last = Some((dx, dy));
+                            this.editor_drag_undo_pushed = false;
+                        }
+                    } else if !add {
+                        this.editor.selected.clear();
+                    }
+                    cx.notify();
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(|this, ev: &MouseDownEvent, _w, cx| {
+                    let Some(local) = this.editor_local_from_window(
+                        f32::from(ev.position.x),
+                        f32::from(ev.position.y),
+                    ) else {
+                        return;
+                    };
+                    this.editor_panning = true;
+                    this.editor_pan_last = Some(local);
+                    cx.notify();
+                }),
+            )
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _w, cx| {
+                let Some(local) = this.editor_local_from_window(
+                    f32::from(ev.position.x),
+                    f32::from(ev.position.y),
+                ) else {
+                    return;
+                };
+                if this.editor_panning {
+                    if let Some(last) = this.editor_pan_last {
+                        this.editor_pan_x += local.0 - last.0;
+                        this.editor_pan_y += local.1 - last.1;
+                        this.editor_pan_last = Some(local);
+                        cx.notify();
+                    }
+                    return;
+                }
+                let Some(b) = this.editor_canvas_bounds else {
+                    return;
+                };
+                let (bw, bh) = (f32::from(b.size.width), f32::from(b.size.height));
+                let (dx, dy) = this.editor_doc_from_local(local.0, local.1, bw, bh);
+                if let Some((handle, orig, snapshot)) = this.editor_resizing.clone() {
+                    let target = compute_resized_rect(orig, handle, dx, dy);
+                    this.editor.apply_resize_from_snapshot(&snapshot, orig, target);
+                    this.sync_editor_tree(cx);
+                    cx.notify();
+                    return;
+                }
+                if this.editor_dragging {
+                    if let Some(last) = this.editor_drag_last {
+                        let mx = dx - last.0;
+                        let my = dy - last.1;
+                        if mx.abs() > 1e-3 || my.abs() > 1e-3 {
+                            if !this.editor_drag_undo_pushed {
+                                this.editor.push_undo();
+                                this.editor_drag_undo_pushed = true;
+                            }
+                            this.editor.move_selected(mx, my);
+                            this.editor_drag_last = Some((dx, dy));
+                            this.sync_editor_tree(cx);
+                            cx.notify();
+                        }
+                    }
+                    return;
+                }
+                let hovered = this.editor.hit_test(dx, dy);
+                if hovered != this.editor_hover_item {
+                    this.editor_hover_item = hovered;
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _ev: &MouseUpEvent, _w, cx| {
+                    if this.editor_dragging || this.editor_resizing.is_some() {
+                        this.editor_dragging = false;
+                        this.editor_drag_last = None;
+                        this.editor_drag_undo_pushed = false;
+                        this.editor_resizing = None;
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Middle,
+                cx.listener(|this, _ev: &MouseUpEvent, _w, cx| {
+                    this.editor_panning = false;
+                    this.editor_pan_last = None;
+                    cx.notify();
+                }),
+            );
+
+        if let Some(bounds) = self.editor_canvas_bounds {
+            let bw = f32::from(bounds.size.width);
+            let bh = f32::from(bounds.size.height);
+            let (scale, dcx, dcy) = self.editor_view_scale(bw, bh);
+            let art_x = bw / 2.0 + self.editor_pan_x - dcx * scale;
+            let art_y = bh / 2.0 + self.editor_pan_y - dcy * scale;
+            let art_w = self.editor.canvas_w * scale;
+            let art_h = self.editor.canvas_h * scale;
+
+            area = area.child(
+                div()
+                    .absolute()
+                    .left(px(art_x))
+                    .top(px(art_y))
+                    .w(px(art_w))
+                    .h(px(art_h))
+                    .bg(gpui_kit::white())
+                    .border_1()
+                    .border_color(border),
+            );
+
+            if let Some(image) = self.editor_preview_image.clone() {
+                let (mut img_left, mut img_top, mut img_w, mut img_h) =
+                    (0.0_f32, 0.0_f32, bw, bh);
+                if let Some(pk) = self.editor_preview_key.as_ref() {
+                    let bw_old = (pk.bw as f32) / 10.0;
+                    let bh_old = (pk.bh as f32) / 10.0;
+                    let zoom_old = (pk.zoom as f32) / 1000.0;
+                    let pan_x_old = (pk.pan_x as f32) / 10.0;
+                    let pan_y_old = (pk.pan_y as f32) / 10.0;
+                    let cw = self.editor.canvas_w.max(1.0);
+                    let ch = self.editor.canvas_h.max(1.0);
+                    let fit_old = (bw_old / cw).min(bh_old / ch) * 0.90;
+                    let scale_old = (fit_old * zoom_old).max(0.001);
+                    let ratio = scale / scale_old;
+                    let l = (bw / 2.0 + self.editor_pan_x) - (bw_old / 2.0 + pan_x_old) * ratio;
+                    let t = (bh / 2.0 + self.editor_pan_y) - (bh_old / 2.0 + pan_y_old) * ratio;
+                    let w = bw_old * ratio;
+                    let h = bh_old * ratio;
+                    if (ratio - 1.0).abs() > 1e-4
+                        || l.abs() > 0.05
+                        || t.abs() > 0.05
+                        || (w - bw).abs() > 0.1
+                        || (h - bh).abs() > 0.1
+                    {
+                        img_left = l;
+                        img_top = t;
+                        img_w = w;
+                        img_h = h;
+                    }
+                }
+                area = area.child(
+                    img(image)
+                        .absolute()
+                        .left(px(img_left))
+                        .top(px(img_top))
+                        .w(px(img_w))
+                        .h(px(img_h))
+                        .object_fit(ObjectFit::Fill),
+                );
+            }
+
+            if let Some(sel_bounds) = self.editor.selection_bounds() {
+                let sx = art_x + sel_bounds[0] * scale;
+                let sy = art_y + sel_bounds[1] * scale;
+                let sw = (sel_bounds[2] * scale).max(6.0);
+                let sh = (sel_bounds[3] * scale).max(6.0);
+                let blue = gpui_kit::rgb(0x3b82f6);
+                area = area.child(
+                    div()
+                        .absolute()
+                        .left(px(sx))
+                        .top(px(sy))
+                        .w(px(sw))
+                        .h(px(sh))
+                        .border_2()
+                        .border_color(blue),
+                );
+
+                let hs = 8.0_f32;
+                let half = hs * 0.5;
+                for handle in EditorHandle::ALL {
+                    let (hx, hy, cursor) = match handle {
+                        EditorHandle::Nw => (sx - half, sy - half, CursorStyle::ResizeUpLeftDownRight),
+                        EditorHandle::N => (sx + sw * 0.5 - half, sy - half, CursorStyle::ResizeUpDown),
+                        EditorHandle::Ne => (sx + sw - half, sy - half, CursorStyle::ResizeUpRightDownLeft),
+                        EditorHandle::E => (sx + sw - half, sy + sh * 0.5 - half, CursorStyle::ResizeLeftRight),
+                        EditorHandle::Se => (sx + sw - half, sy + sh - half, CursorStyle::ResizeUpLeftDownRight),
+                        EditorHandle::S => (sx + sw * 0.5 - half, sy + sh - half, CursorStyle::ResizeUpDown),
+                        EditorHandle::Sw => (sx - half, sy + sh - half, CursorStyle::ResizeUpRightDownLeft),
+                        EditorHandle::W => (sx - half, sy + sh * 0.5 - half, CursorStyle::ResizeLeftRight),
+                    };
+                    area = area.child(
+                        div()
+                            .id(("ed-handle", handle as usize))
+                            .absolute()
+                            .left(px(hx))
+                            .top(px(hy))
+                            .w(px(hs))
+                            .h(px(hs))
+                            .bg(gpui_kit::white())
+                            .border_1()
+                            .border_color(blue)
+                            .cursor(cursor)
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _ev: &MouseDownEvent, _w, cx| {
+                                    cx.stop_propagation();
+                                    if let Some(orig) = this.editor.selection_bounds() {
+                                        this.editor.push_undo();
+                                        let snap = this.editor.items.clone();
+                                        this.editor_resizing = Some((handle, orig, snap));
+                                        this.editor_dragging = false;
+                                        cx.notify();
+                                    }
+                                }),
+                            ),
+                    );
+                }
+            }
+
+            if self.editor.items.is_empty() {
+                area = area.child(
+                    div()
+                        .absolute()
+                        .top(px(34.))
+                        .left_0()
+                        .right_0()
+                        .flex()
+                        .justify_center()
+                        .px_4()
+                        .child(
+                            div()
+                                .max_w(px(520.))
+                                .px_3()
+                                .py_1p5()
+                                .rounded(cx.theme().radius)
+                                .bg(cx.theme().background)
+                                .border_1()
+                                .border_color(border)
+                                .text_xs()
+                                .text_color(muted)
+                                .child(format!(
+                                    "Editor trống — Chọn đối tượng ở file SVG ({}), Copy ({}) rồi Paste ({}) vào đây",
+                                    self.shortcuts.get(ShortcutAction::SelectAll),
+                                    self.shortcuts.get(ShortcutAction::Copy),
+                                    self.shortcuts.get(ShortcutAction::Paste)
+                                )),
+                        ),
+                );
+            }
+
+            area = area.child(
+                div()
+                    .absolute()
+                    .top(px(8.))
+                    .left(px(8.))
+                    .text_xs()
+                    .text_color(muted)
+                    .child(format!(
+                        "Editor {}×{} px • {} đối tượng • zoom {:.0}%",
+                        self.editor.canvas_w,
+                        self.editor.canvas_h,
+                        self.editor.items.len(),
+                        self.editor_zoom * 100.0
+                    )),
+            );
+            area = area.child(
+                div()
+                    .absolute()
+                    .bottom(px(8.))
+                    .right(px(8.))
+                    .text_xs()
+                    .text_color(muted)
+                    .child("Kéo đối tượng để di chuyển • Shift+Click chọn nhiều • Cuộn: zoom • Chuột giữa: kéo"),
+            );
+        }
+
+        area.into_any_element()
+    }
+
+    fn render_editor_right_panel(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        let has_sel = !self.editor.selected.is_empty();
+        let has_items = !self.editor.items.is_empty();
+        let has_clip = !self.clipboard.is_empty();
+
+        let col = v_flex()
+            .size_full()
+            .min_h_0()
+            .p_3()
+            .gap_2()
+            .child(div().text_sm().child("Editor — Lớp & Xuất file"))
+            .child(
+                div()
+                    .text_size(px(10.))
+                    .text_color(muted)
+                    .child(format!(
+                        "{} đối tượng · {} đã chọn · Canvas {}×{}",
+                        self.editor.items.len(),
+                        self.editor.selected.len(),
+                        self.editor.canvas_w,
+                        self.editor.canvas_h
+                    )),
+            )
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .gap_1()
+                    .items_center()
+                    .child(
+                        Button::new("ed-paste")
+                            .small()
+                            .primary()
+                            .icon(IconName::ClipboardPaste)
+                            .tooltip(format!("Paste từ clipboard ({})", self.shortcuts.get(ShortcutAction::Paste)))
+                            .accessibility_label("Paste")
+                            .disabled(!has_clip)
+                            .on_click(cx.listener(|this, _ev: &ClickEvent, _w, cx| {
+                                this.paste_to_editor(cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("ed-up")
+                            .small()
+                            .outline()
+                            .icon(IconName::ArrowUp)
+                            .tooltip("Đưa lên trên 1 lớp")
+                            .accessibility_label("Đưa lên")
+                            .disabled(!has_sel)
+                            .on_click(cx.listener(|this, _ev: &ClickEvent, _w, cx| {
+                                this.editor.bring_selected_forward();
+                                this.sync_editor_tree(cx);
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("ed-down")
+                            .small()
+                            .outline()
+                            .icon(IconName::ArrowDown)
+                            .tooltip("Đưa xuống dưới 1 lớp")
+                            .accessibility_label("Đưa xuống")
+                            .disabled(!has_sel)
+                            .on_click(cx.listener(|this, _ev: &ClickEvent, _w, cx| {
+                                this.editor.send_selected_backward();
+                                this.sync_editor_tree(cx);
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("ed-fit-sel")
+                            .small()
+                            .outline()
+                            .icon(IconName::Minimize2)
+                            .tooltip("Thu gọn/căn giữa đối tượng đang chọn vào vừa khung Canvas")
+                            .accessibility_label("Vừa Canvas")
+                            .disabled(!has_sel)
+                            .on_click(cx.listener(|this, _ev: &ClickEvent, _w, cx| {
+                                if this.editor.fit_selected_to_canvas() {
+                                    this.sync_editor_tree(cx);
+                                    this.status = String::from("Đã thu vừa đối tượng vào Canvas");
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("ed-ungroup")
+                            .small()
+                            .outline()
+                            .icon(IconName::Scissors)
+                            .tooltip("Tách nhóm đang chọn thành các lớp con độc lập để xếp trước/sau")
+                            .accessibility_label("Tách lớp")
+                            .disabled(self.editor.selected.len() != 1)
+                            .on_click(cx.listener(|this, _ev: &ClickEvent, _w, cx| {
+                                if let Some(&sel_id) = this.editor.selected.iter().next() {
+                                    let parser = this.parser.clone();
+                                    if let Some(ids) = this.editor.ungroup_item(sel_id, parser.as_ref()) {
+                                        this.sync_editor_tree(cx);
+                                        this.status = format!("Đã tách thành {} lớp riêng", ids.len());
+                                    } else {
+                                        this.status = String::from("Lớp này không có nhóm con để tách");
+                                    }
+                                    cx.notify();
+                                }
+                            })),
+                    )
+                    .child(
+                        Button::new("ed-del")
+                            .small()
+                            .danger()
+                            .icon(IconName::Trash)
+                            .tooltip("Xóa đối tượng đã chọn khỏi Editor")
+                            .disabled(!has_sel)
+                            .on_click(cx.listener(|this, _ev: &ClickEvent, _w, cx| {
+                                let n = this.editor.delete_selected();
+                                if n > 0 {
+                                    this.sync_editor_tree(cx);
+                                    this.status = format!("Đã xóa {} đối tượng khỏi Editor", n);
+                                }
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .gap_1()
+                    .items_center()
+                    .child(div().text_xs().text_color(muted).child("Canvas:"))
+                    .child(
+                        Button::new("ed-size-800")
+                            .xsmall()
+                            .outline()
+                            .label("800×600")
+                            .on_click(cx.listener(|this, _ev: &ClickEvent, _w, cx| {
+                                this.editor.canvas_w = 800.0;
+                                this.editor.canvas_h = 600.0;
+                                this.editor_preview_key = None;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("ed-size-1200")
+                            .xsmall()
+                            .outline()
+                            .label("1200×800")
+                            .on_click(cx.listener(|this, _ev: &ClickEvent, _w, cx| {
+                                this.editor.canvas_w = 1200.0;
+                                this.editor.canvas_h = 800.0;
+                                this.editor_preview_key = None;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("ed-size-1920")
+                            .xsmall()
+                            .outline()
+                            .label("1920×1080")
+                            .on_click(cx.listener(|this, _ev: &ClickEvent, _w, cx| {
+                                this.editor.canvas_w = 1920.0;
+                                this.editor.canvas_h = 1080.0;
+                                this.editor_preview_key = None;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("ed-size-fit")
+                            .xsmall()
+                            .outline()
+                            .label("Khớp nội dung")
+                            .disabled(!has_items)
+                            .on_click(cx.listener(|this, _ev: &ClickEvent, _w, cx| {
+                                this.editor.fit_canvas_to_items();
+                                this.sync_editor_tree(cx);
+                                this.status = format!(
+                                    "Đã chỉnh Canvas khớp nội dung ({}×{})",
+                                    this.editor.canvas_w, this.editor.canvas_h
+                                );
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .gap_1()
+                    .items_center()
+                    .child(
+                        Button::new("ed-export-svg")
+                            .small()
+                            .primary()
+                            .icon(IconName::Download)
+                            .label("Xuất SVG")
+                            .disabled(!has_items)
+                            .on_click(cx.listener(|this, _ev: &ClickEvent, _w, cx| {
+                                this.export_editor_svg(cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("ed-export-png")
+                            .small()
+                            .outline()
+                            .icon(IconName::Image)
+                            .label(format!("Xuất PNG ({}x)", self.editor_png_scale))
+                            .disabled(!has_items)
+                            .on_click(cx.listener(|this, _ev: &ClickEvent, _w, cx| {
+                                this.export_editor_png(cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("ed-png-scale")
+                            .small()
+                            .ghost()
+                            .label("Đổi tỉ lệ PNG")
+                            .on_click(cx.listener(|this, _ev: &ClickEvent, _w, cx| {
+                                this.editor_png_scale = match this.editor_png_scale as i32 {
+                                    1 => 2.0,
+                                    2 => 4.0,
+                                    _ => 1.0,
+                                };
+                                cx.notify();
+                            })),
+                    ),
+            );
+
+        let mut layers = v_flex()
+            .id("editor-layers")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scrollbar()
+            .gap_1()
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _ev: &MouseUpEvent, _w, cx| {
+                    if this.editor_layer_drag.is_some() {
+                        this.editor_layer_drag = None;
+                        this.editor_layer_drag_undo_pushed = false;
+                        cx.notify();
+                    }
+                }),
+            );
+        let item_count = self.editor.items.len();
+        for rev_pos in 0..item_count {
+            let item_idx = item_count - 1 - rev_pos;
+            let item = &self.editor.items[item_idx];
+            let item_id = item.id;
+            let selected = self.editor.selected.contains(&item_id);
+            let is_dragging_this = self.editor_layer_drag == Some(item_id);
+            let has_subs = !item.sub_nodes.is_empty();
+            let expanded = self.editor_expanded.contains(&item_id);
+            let label = format!(
+                "{} ({:.0},{:.0} · {:.0}×{:.0})",
+                item.name, item.x, item.y, item.w, item.h
+            );
+            let sub_nodes = if expanded {
+                item.sub_nodes.clone()
+            } else {
+                Vec::new()
+            };
+
+            let toggle_el: AnyElement = if has_subs {
+                Button::new(("ed-layer-exp", item_id))
+                    .ghost()
+                    .xsmall()
+                    .icon(if expanded {
+                        IconName::ChevronDown
+                    } else {
+                        IconName::ChevronRight
+                    })
+                    .on_click(cx.listener(move |this, _ev: &ClickEvent, _w, cx| {
+                        if !this.editor_expanded.remove(&item_id) {
+                            this.editor_expanded.insert(item_id);
+                        }
+                        cx.notify();
+                    }))
+                    .into_any_element()
+            } else {
+                div().w(px(20.)).into_any_element()
+            };
+
+            layers = layers.child(
+                h_flex()
+                    .id(("ed-layer-row", item_id))
+                    .w_full()
+                    .h(px(26.))
+                    .px_1()
+                    .gap_1()
+                    .items_center()
+                    .rounded(cx.theme().radius)
+                    .cursor(if self.editor_layer_drag.is_some() {
+                        CursorStyle::ClosedHand
+                    } else {
+                        CursorStyle::OpenHand
+                    })
+                    .when(selected, |r| r.bg(cx.theme().accent))
+                    .when(is_dragging_this, |r| {
+                        r.border_1().border_color(gpui_kit::rgb(0x3b82f6))
+                    })
+                    .hover(|s| s.bg(cx.theme().secondary))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, ev: &MouseDownEvent, _w, cx| {
+                            this.editor_layer_drag = Some(item_id);
+                            this.editor_layer_drag_undo_pushed = false;
+                            let ctrl = ev.modifiers.control || ev.modifiers.platform;
+                            let shift = ev.modifiers.shift;
+                            if shift {
+                                if let Some(anchor) = this.editor.last_selected {
+                                    let pos_a = this.editor.items.iter().position(|x| x.id == anchor);
+                                    let pos_b = this.editor.items.iter().position(|x| x.id == item_id);
+                                    if let (Some(a), Some(b)) = (pos_a, pos_b) {
+                                        let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+                                        if !ctrl {
+                                            this.editor.selected.clear();
+                                        }
+                                        for it in &this.editor.items[lo..=hi] {
+                                            this.editor.selected.insert(it.id);
+                                        }
+                                        cx.notify();
+                                        return;
+                                    }
+                                }
+                            }
+                            if ctrl {
+                                if !this.editor.selected.insert(item_id) {
+                                    this.editor.selected.remove(&item_id);
+                                }
+                            } else {
+                                this.editor.selected.clear();
+                                this.editor.selected.insert(item_id);
+                            }
+                            this.editor.last_selected = Some(item_id);
+                            cx.notify();
+                        }),
+                    )
+                    .on_mouse_move(cx.listener(move |this, _ev: &MouseMoveEvent, _w, cx| {
+                        let Some(drag_id) = this.editor_layer_drag else {
+                            return;
+                        };
+                        if drag_id == item_id {
+                            return;
+                        }
+                        if !this.editor_layer_drag_undo_pushed {
+                            this.editor.push_undo();
+                            this.editor_layer_drag_undo_pushed = true;
+                        }
+                        if this.editor.move_item_to_index(drag_id, item_idx) {
+                            this.sync_editor_tree(cx);
+                            cx.notify();
+                        }
+                    }))
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, _ev: &MouseUpEvent, _w, cx| {
+                            if this.editor_layer_drag.is_some() {
+                                this.editor_layer_drag = None;
+                                this.editor_layer_drag_undo_pushed = false;
+                                cx.notify();
+                            }
+                        }),
+                    )
+                    .child(toggle_el)
+                    .child(div().flex_1().min_w_0().truncate().text_sm().child(label)),
+            );
+
+            for (sub_i, sub) in sub_nodes.into_iter().enumerate() {
+                let sub_obj_id = sub.obj_id;
+                layers = layers.child(
+                    h_flex()
+                        .id(("ed-sub-node", item_id * 1000 + sub_i as u64))
+                        .w_full()
+                        .h(px(22.))
+                        .pl(px(sub.depth as f32 * 12.0 + 14.0))
+                        .pr_2()
+                        .items_center()
+                        .rounded(cx.theme().radius)
+                        .hover(|s| s.bg(cx.theme().secondary))
+                        .on_mouse_move(cx.listener(move |this, _ev: &MouseMoveEvent, _w, cx| {
+                            let Some(drag_id) = this.editor_layer_drag else {
+                                return;
+                            };
+                            if drag_id == item_id {
+                                return;
+                            }
+                            if !this.editor_layer_drag_undo_pushed {
+                                this.editor.push_undo();
+                                this.editor_layer_drag_undo_pushed = true;
+                            }
+                            let parser = this.parser.clone();
+                            if let Some(target_idx) =
+                                this.editor
+                                    .ungroup_item_at_subnode(item_id, sub_obj_id, parser.as_ref())
+                            {
+                                this.editor.move_item_to_index(drag_id, target_idx);
+                                this.sync_editor_tree(cx);
+                                cx.notify();
+                            }
+                        }))
+                        .on_mouse_up(
+                            MouseButton::Left,
+                            cx.listener(|this, _ev: &MouseUpEvent, _w, cx| {
+                                if this.editor_layer_drag.is_some() {
+                                    this.editor_layer_drag = None;
+                                    this.editor_layer_drag_undo_pushed = false;
+                                    cx.notify();
+                                }
+                            }),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_xs()
+                                .text_color(muted)
+                                .child(format!("{} [{}]", sub.label, sub.tag)),
+                        ),
+                );
+            }
+        }
+
+        col.child(layers).into_any_element()
+    }
+
+    fn render_context_menu(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(menu) = self.context_menu.clone() else {
             return div().into_any_element();
         };
         let object = menu.object;
         let selected_count = self.export_ids().len();
+        let vp = window.viewport_size();
+        let left = menu
+            .pos
+            .0
+            .min((f32::from(vp.width) - 260.0).max(8.0))
+            .max(8.0);
+        let top = menu
+            .pos
+            .1
+            .min((f32::from(vp.height) - 180.0).max(8.0))
+            .max(8.0);
         let mut menu_el = v_flex()
             .absolute()
-            .left(px(menu.pos.0))
-            .top(px(menu.pos.1))
+            .left(px(left))
+            .top(px(top))
             .w(px(250.))
             .p_1()
             .gap_1()
@@ -2933,6 +4751,26 @@ impl SvgStudioApp {
             .rounded(cx.theme().radius)
             .shadow_md()
             .occlude()
+            .child(
+                Button::new("ctx-copy-obj")
+                    .ghost()
+                    .small()
+                    .w_full()
+                    .icon(IconName::Layers)
+                    .label(format!(
+                        "Copy đối tượng ({})",
+                        self.shortcuts.get(ShortcutAction::Copy)
+                    ))
+                    .on_click(cx.listener(move |this, _ev: &ClickEvent, _w, cx| {
+                        this.context_menu = None;
+                        if !this.selected_objects.contains(&object) {
+                            this.selected_objects.clear();
+                            this.selected_objects.insert(object);
+                        }
+                        this.copy_selected_objects(cx);
+                        cx.notify();
+                    })),
+            )
             .child(
                 Button::new("ctx-export-one")
                     .ghost()
@@ -3237,6 +5075,7 @@ impl Render for SvgStudioApp {
 
         self.request_preview(window, cx);
         self.request_highlight(window, cx);
+        self.request_editor_preview(window, cx);
 
         let top = self.render_top_bar(cx);
         let bottom = self.render_status_bar(cx);
@@ -3244,8 +5083,17 @@ impl Render for SvgStudioApp {
             self.render_settings_view(window, cx)
         } else {
             let left = self.render_left_panel(cx);
-            let center = self.render_center(window, cx);
-            let right = self.render_right_panel(cx);
+            let (center, right) = if self.editor_open {
+                (
+                    self.render_editor_center(window, cx),
+                    self.render_editor_right_panel(cx),
+                )
+            } else {
+                (
+                    self.render_center(window, cx),
+                    self.render_right_panel(cx),
+                )
+            };
             div()
                 .flex_1()
                 .min_h_0()
@@ -3269,12 +5117,23 @@ impl Render for SvgStudioApp {
                 .into_any_element()
         };
 
+        let title_bar = TitleBar::new().child(
+            div()
+                .text_xs()
+                .font_medium()
+                .text_color(cx.theme().muted_foreground)
+                .child("SVG Studio"),
+        );
         let content = v_flex()
             .size_full()
+            .child(title_bar)
             .child(top)
             .child(main)
             .child(bottom);
         let mut root = div()
+            .id("app-root")
+            .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(Self::on_key_down))
             .size_full()
             .relative()
             .bg(cx.theme().background)
@@ -3284,7 +5143,7 @@ impl Render for SvgStudioApp {
             let menu = self.render_left_context_menu(cx);
             root = root.child(menu);
         } else if self.context_menu.is_some() {
-            let menu = self.render_context_menu(cx);
+            let menu = self.render_context_menu(window, cx);
             root = root.child(menu);
         }
         if self.pending_delete.is_some() {
@@ -3536,4 +5395,57 @@ fn rebuild_visible(doc: &SvgDoc, collapsed: &HashSet<usize>) -> Vec<usize> {
         }
     }
     out
+}
+
+fn compute_resized_rect(orig: [f32; 4], handle: EditorHandle, dx: f32, dy: f32) -> [f32; 4] {
+    let min_sz = 8.0_f32;
+    let [ox, oy, ow, oh] = orig;
+    let right = ox + ow;
+    let bottom = oy + oh;
+    let aspect = (ow / oh.max(1.0)).max(0.01);
+
+    match handle {
+        EditorHandle::E => [ox, oy, (dx - ox).max(min_sz), oh],
+        EditorHandle::W => {
+            let nx = dx.min(right - min_sz);
+            [nx, oy, (right - nx).max(min_sz), oh]
+        }
+        EditorHandle::S => [ox, oy, ow, (dy - oy).max(min_sz)],
+        EditorHandle::N => {
+            let ny = dy.min(bottom - min_sz);
+            [ox, ny, ow, (bottom - ny).max(min_sz)]
+        }
+        EditorHandle::Se => {
+            let nw = (dx - ox).max(min_sz);
+            let nh = (dy - oy).max(min_sz);
+            let scale = (nw / ow.max(1.0)).max(nh / oh.max(1.0));
+            let w = (ow * scale).max(min_sz);
+            let h = (w / aspect).max(min_sz);
+            [ox, oy, w, h]
+        }
+        EditorHandle::Sw => {
+            let nw = (right - dx).max(min_sz);
+            let nh = (dy - oy).max(min_sz);
+            let scale = (nw / ow.max(1.0)).max(nh / oh.max(1.0));
+            let w = (ow * scale).max(min_sz);
+            let h = (w / aspect).max(min_sz);
+            [right - w, oy, w, h]
+        }
+        EditorHandle::Ne => {
+            let nw = (dx - ox).max(min_sz);
+            let nh = (bottom - dy).max(min_sz);
+            let scale = (nw / ow.max(1.0)).max(nh / oh.max(1.0));
+            let w = (ow * scale).max(min_sz);
+            let h = (w / aspect).max(min_sz);
+            [ox, bottom - h, w, h]
+        }
+        EditorHandle::Nw => {
+            let nw = (right - dx).max(min_sz);
+            let nh = (bottom - dy).max(min_sz);
+            let scale = (nw / ow.max(1.0)).max(nh / oh.max(1.0));
+            let w = (ow * scale).max(min_sz);
+            let h = (w / aspect).max(min_sz);
+            [right - w, bottom - h, w, h]
+        }
+    }
 }

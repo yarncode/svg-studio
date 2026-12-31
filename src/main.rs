@@ -1,8 +1,10 @@
 mod app;
+mod editor;
 mod export;
 mod fonts;
 mod gpu;
 mod render;
+mod shortcuts;
 mod store;
 mod svg_doc;
 
@@ -26,9 +28,9 @@ fn main() {
                 ))),
                 titlebar: Some(TitlebarOptions {
                     title: Some("SVG Studio".into()),
-                    ..Default::default()
+                    ..gpui_kit::component::TitleBar::title_bar_options()
                 }),
-                ..Default::default()
+                ..gpui_kit::component::TitleBar::window_options()
             };
 
             gpui_kit::open_window(options, cx, move |window, cx| {

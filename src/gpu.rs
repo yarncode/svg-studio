@@ -1,5 +1,5 @@
 use crate::render;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RenderBackendChoice {
@@ -21,10 +21,17 @@ pub struct GpuReport {
     pub error: Option<String>,
 }
 
+struct CachedScene {
+    tree_ptr: usize,
+    tree_weak: Weak<usvg::Tree>,
+    scene: Arc<vello::Scene>,
+}
+
 struct GpuState {
     device: wgpu::Device,
     queue: wgpu::Queue,
     renderer: Mutex<vello::Renderer>,
+    scene_cache: Mutex<Option<CachedScene>>,
     adapter_name: String,
 }
 
@@ -195,7 +202,7 @@ pub fn render_svg(
 /// Render a viewport of the SVG with the active GPU backend. `scale` maps user
 /// units to device pixels and `(tx, ty)` is the translation in device pixels.
 pub fn render_svg_view(
-    tree: &usvg::Tree,
+    tree: &Arc<usvg::Tree>,
     target_w: u32,
     target_h: u32,
     scale: f32,
@@ -206,7 +213,8 @@ pub fn render_svg_view(
         let rt = runtime().lock().ok()?;
         rt.state.clone()
     }?;
-    state.render_view_to_image(tree, target_w, target_h, scale, tx, ty)
+    let base_scene = state.get_or_build_scene(tree);
+    state.render_view_with_scene(tree, &base_scene, target_w, target_h, scale, tx, ty)
 }
 
 pub fn choice_to_str(choice: &RenderBackendChoice) -> String {
@@ -257,8 +265,31 @@ impl GpuState {
             device,
             queue,
             renderer: Mutex::new(renderer),
+            scene_cache: Mutex::new(None),
             adapter_name: format!("{} ({})", info.name, info.backend),
         })
+    }
+
+    fn get_or_build_scene(&self, tree: &Arc<usvg::Tree>) -> Arc<vello::Scene> {
+        let ptr = Arc::as_ptr(tree) as usize;
+        if let Ok(guard) = self.scene_cache.lock() {
+            if let Some(cached) = guard.as_ref() {
+                if cached.tree_ptr == ptr && cached.tree_weak.strong_count() > 0 {
+                    return cached.scene.clone();
+                }
+            }
+        }
+        let mut scene = vello::Scene::new();
+        render_group(&mut scene, tree.root(), vello_svg::kurbo::Affine::IDENTITY);
+        let scene = Arc::new(scene);
+        if let Ok(mut guard) = self.scene_cache.lock() {
+            *guard = Some(CachedScene {
+                tree_ptr: ptr,
+                tree_weak: Arc::downgrade(tree),
+                scene: scene.clone(),
+            });
+        }
+        scene
     }
 
     fn render_to_image(
@@ -284,12 +315,15 @@ impl GpuState {
         if pw == 0 || ph == 0 || pw > 8192 || ph > 8192 {
             return None;
         }
-        self.render_view_to_image(tree, pw, ph, s, 0.0, 0.0)
+        let mut base_scene = vello::Scene::new();
+        render_group(&mut base_scene, tree.root(), vello_svg::kurbo::Affine::IDENTITY);
+        self.render_view_with_scene(tree, &base_scene, pw, ph, s, 0.0, 0.0)
     }
 
-    fn render_view_to_image(
+    fn render_view_with_scene(
         &self,
         tree: &usvg::Tree,
+        base_scene: &vello::Scene,
         pw: u32,
         ph: u32,
         scale: f32,
@@ -315,121 +349,33 @@ impl GpuState {
             )
         });
         let tile: u32 = 512;
-        let mut y0 = 0u32;
-        while y0 < ph {
-            let th = (ph - y0).min(tile);
-            let mut x0 = 0u32;
-            while x0 < pw {
-                let tw = (pw - x0).min(tile);
-                let mut scene = vello::Scene::new();
-                let affine = vello_svg::kurbo::Affine::new([
-                    scale as f64,
-                    0.0,
-                    0.0,
-                    scale as f64,
-                    (tx - x0 as f32) as f64,
-                    (ty - y0 as f32) as f64,
-                ]);
-                render_group(&mut scene, tree.root(), affine);
+        let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
 
-                let texture = self.device.create_texture(&wgpu::TextureDescriptor {
-                    label: Some("vello-tile"),
-                    size: wgpu::Extent3d {
-                        width: tw,
-                        height: th,
-                        depth_or_array_layers: 1,
-                    },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: wgpu::TextureFormat::Rgba8Unorm,
-                    usage: wgpu::TextureUsages::STORAGE_BINDING
-                        | wgpu::TextureUsages::COPY_SRC
-                        | wgpu::TextureUsages::RENDER_ATTACHMENT,
-                    view_formats: &[],
-                });
-                let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        struct TileJob {
+            x0: u32,
+            y0: u32,
+            tw: u32,
+            th: u32,
+            unpadded: u32,
+            padded: u32,
+            buffer: wgpu::Buffer,
+        }
 
-                let params = vello::RenderParams {
-                    base_color: vello::peniko::Color::TRANSPARENT,
-                    width: tw,
-                    height: th,
-                    antialiasing_method: vello::AaConfig::Area,
-                };
-                {
-                    let mut renderer = self.renderer.lock().ok()?;
-                    renderer
-                        .render_to_texture(&self.device, &self.queue, &scene, &view, &params)
-                        .ok()?;
-                }
+        let mut jobs: Vec<TileJob> = Vec::new();
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("vello-tiles-copy"),
+            });
 
-                let unpadded = tw * 4;
-                let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
-                let padded = unpadded.div_ceil(align) * align;
-                let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("vello-tile-readback"),
-                    size: padded as u64 * th as u64,
-                    usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-                    mapped_at_creation: false,
-                });
-
-                let mut encoder = self.device.create_command_encoder(
-                    &wgpu::CommandEncoderDescriptor {
-                        label: Some("vello-tile-copy"),
-                    },
-                );
-                encoder.copy_texture_to_buffer(
-                    wgpu::TexelCopyTextureInfo {
-                        texture: &texture,
-                        mip_level: 0,
-                        origin: wgpu::Origin3d { x: 0, y: 0, z: 0 },
-                        aspect: wgpu::TextureAspect::All,
-                    },
-                    wgpu::TexelCopyBufferInfo {
-                        buffer: &buffer,
-                        layout: wgpu::TexelCopyBufferLayout {
-                            offset: 0,
-                            bytes_per_row: Some(padded),
-                            rows_per_image: Some(th),
-                        },
-                    },
-                    wgpu::Extent3d {
-                        width: tw,
-                        height: th,
-                        depth_or_array_layers: 1,
-                    },
-                );
-                self.queue.submit(Some(encoder.finish()));
-
-                let slice = buffer.slice(..);
-                let (done_tx, done_rx) = std::sync::mpsc::channel();
-                slice.map_async(wgpu::MapMode::Read, move |res| {
-                    let _ = done_tx.send(res);
-                });
-                let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
-                done_rx.recv().ok()?.ok()?;
-
-                let mut tile_has_alpha = false;
-                {
-                    let data = slice.get_mapped_range().ok()?;
-                    let row_len = unpadded as usize;
-                    let stride = padded as usize;
-                    for row in 0..th as usize {
-                        let src_start = row * stride;
-                        let dst_start =
-                            (((y0 as usize + row) * pw as usize) + x0 as usize) * 4;
-                        let row_data = &data[src_start..src_start + row_len];
-                        pixels[dst_start..dst_start + row_len].copy_from_slice(row_data);
-                        if !tile_has_alpha
-                            && row_data.chunks_exact(4).any(|px| px[3] != 0)
-                        {
-                            tile_has_alpha = true;
-                        }
-                    }
-                }
-                buffer.unmap();
-
-                if !tile_has_alpha {
+        {
+            let mut renderer = self.renderer.lock().ok()?;
+            let mut y0 = 0u32;
+            while y0 < ph {
+                let th = (ph - y0).min(tile);
+                let mut x0 = 0u32;
+                while x0 < pw {
+                    let tw = (pw - x0).min(tile);
                     let overlaps_content = content_bounds.map_or(true, |(bx0, by0, bx1, by1)| {
                         let tx0 = x0 as f32;
                         let ty0 = y0 as f32;
@@ -438,32 +384,152 @@ impl GpuState {
                         tx1 > bx0 && tx0 < bx1 && ty1 > by0 && ty0 < by1
                     });
                     if overlaps_content {
-                        if let Some(pm) = render::render_view(
-                            tree,
+                        let mut scene = vello::Scene::new();
+                        let affine = vello_svg::kurbo::Affine::new([
+                            scale as f64,
+                            0.0,
+                            0.0,
+                            scale as f64,
+                            (tx - x0 as f32) as f64,
+                            (ty - y0 as f32) as f64,
+                        ]);
+                        scene.append(base_scene, Some(affine));
+
+                        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+                            label: Some("vello-tile"),
+                            size: wgpu::Extent3d {
+                                width: tw,
+                                height: th,
+                                depth_or_array_layers: 1,
+                            },
+                            mip_level_count: 1,
+                            sample_count: 1,
+                            dimension: wgpu::TextureDimension::D2,
+                            format: wgpu::TextureFormat::Rgba8Unorm,
+                            usage: wgpu::TextureUsages::STORAGE_BINDING
+                                | wgpu::TextureUsages::COPY_SRC
+                                | wgpu::TextureUsages::RENDER_ATTACHMENT,
+                            view_formats: &[],
+                        });
+                        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+
+                        let params = vello::RenderParams {
+                            base_color: vello::peniko::Color::TRANSPARENT,
+                            width: tw,
+                            height: th,
+                            antialiasing_method: vello::AaConfig::Area,
+                        };
+                        renderer
+                            .render_to_texture(&self.device, &self.queue, &scene, &view, &params)
+                            .ok()?;
+
+                        let unpadded = tw * 4;
+                        let padded = unpadded.div_ceil(align) * align;
+                        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+                            label: Some("vello-tile-readback"),
+                            size: padded as u64 * th as u64,
+                            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                            mapped_at_creation: false,
+                        });
+                        encoder.copy_texture_to_buffer(
+                            wgpu::TexelCopyTextureInfo {
+                                texture: &texture,
+                                mip_level: 0,
+                                origin: wgpu::Origin3d { x: 0, y: 0, z: 0 },
+                                aspect: wgpu::TextureAspect::All,
+                            },
+                            wgpu::TexelCopyBufferInfo {
+                                buffer: &buffer,
+                                layout: wgpu::TexelCopyBufferLayout {
+                                    offset: 0,
+                                    bytes_per_row: Some(padded),
+                                    rows_per_image: Some(th),
+                                },
+                            },
+                            wgpu::Extent3d {
+                                width: tw,
+                                height: th,
+                                depth_or_array_layers: 1,
+                            },
+                        );
+                        jobs.push(TileJob {
+                            x0,
+                            y0,
                             tw,
                             th,
-                            scale,
-                            tx - x0 as f32,
-                            ty - y0 as f32,
-                        ) {
-                            if pm.width() == tw && pm.height() == th {
-                                let row_len = (tw * 4) as usize;
-                                let data = pm.data();
-                                for row in 0..th as usize {
-                                    let src_start = row * row_len;
-                                    let dst_start =
-                                        (((y0 as usize + row) * pw as usize) + x0 as usize) * 4;
-                                    pixels[dst_start..dst_start + row_len]
-                                        .copy_from_slice(&data[src_start..src_start + row_len]);
-                                }
-                            }
+                            unpadded,
+                            padded,
+                            buffer,
+                        });
+                    }
+                    x0 += tw;
+                }
+                y0 += th;
+            }
+        }
+
+        if jobs.is_empty() {
+            return None;
+        }
+
+        self.queue.submit(Some(encoder.finish()));
+
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        for job in &jobs {
+            let tx_i = done_tx.clone();
+            job.buffer
+                .slice(..)
+                .map_async(wgpu::MapMode::Read, move |res| {
+                    let _ = tx_i.send(res);
+                });
+        }
+        drop(done_tx);
+        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+        for _ in 0..jobs.len() {
+            done_rx.recv().ok()?.ok()?;
+        }
+
+        for job in jobs {
+            let mut tile_has_alpha = false;
+            {
+                let data = job.buffer.slice(..).get_mapped_range().ok()?;
+                let row_len = job.unpadded as usize;
+                let stride = job.padded as usize;
+                for row in 0..job.th as usize {
+                    let src_start = row * stride;
+                    let dst_start =
+                        (((job.y0 as usize + row) * pw as usize) + job.x0 as usize) * 4;
+                    let row_data = &data[src_start..src_start + row_len];
+                    pixels[dst_start..dst_start + row_len].copy_from_slice(row_data);
+                    if !tile_has_alpha && row_data.chunks_exact(4).any(|px| px[3] != 0) {
+                        tile_has_alpha = true;
+                    }
+                }
+            }
+            job.buffer.unmap();
+
+            if !tile_has_alpha {
+                if let Some(pm) = render::render_view(
+                    tree,
+                    job.tw,
+                    job.th,
+                    scale,
+                    tx - job.x0 as f32,
+                    ty - job.y0 as f32,
+                ) {
+                    if pm.width() == job.tw && pm.height() == job.th {
+                        let row_len = (job.tw * 4) as usize;
+                        let data = pm.data();
+                        for row in 0..job.th as usize {
+                            let src_start = row * row_len;
+                            let dst_start =
+                                (((job.y0 as usize + row) * pw as usize) + job.x0 as usize) * 4;
+                            pixels[dst_start..dst_start + row_len]
+                                .copy_from_slice(&data[src_start..src_start + row_len]);
                         }
                     }
                 }
-
-                x0 += tw;
             }
-            y0 += th;
         }
 
         if !pixels.chunks_exact(4).any(|px| px[3] != 0) {

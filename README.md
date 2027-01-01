@@ -1,57 +1,58 @@
 # SVG Studio
 
-Ứng dụng desktop native viết bằng Rust với **gpui-kit** (GPUI + gpui-component + gpui-base),
-để **xem trước, tách, gộp file SVG** và **thiết kế SVG realtime** ngay trong app — kèm **MCP server nội bộ** cho phép AI agent thao tác trực tiếp lên editor.
+A native desktop app written in Rust with **gpui-kit** (GPUI + gpui-component + gpui-base) for **previewing, splitting and merging SVG files** and **designing SVGs in realtime** — with a built-in **MCP server** that lets AI agents operate directly on the editor.
 
-## Ảnh chụp giao diện
+## Screenshots
 
-| Editor thiết kế realtime | Xem trước file & cây đối tượng |
+| Realtime design editor | File preview & object tree |
 |---|---|
 | ![Editor](assets/screenshots/editor.png) | ![File preview](assets/screenshots/file-preview.png) |
 
-| Settings → AI Agent / MCP Server | Trình sửa cấu hình MCP (code editor) |
+| Settings → AI Agent / MCP Server | MCP config editor (code editor) |
 |---|---|
 | ![AI Agent](assets/screenshots/settings-ai.png) | ![MCP config editor](assets/screenshots/mcp-config-editor.png) |
 
-## Tính năng
+## Features
 
-- **Thư viện theo thư mục**: chọn thư mục (native dialog), hiển thị các thư mục con để điều hướng, tạo thư mục con mới ngay trong app (mặc định file xuất lưu vào thư mục đang mở), danh sách `*.svg` kèm thumbnail, lọc theo tên. Tick chọn 1/nhiều file & thư mục để xoá hàng loạt (nút thùng rác / chọn tất cả), hoặc chuột phải để mở/xoá file/thư mục (có modal xác nhận). Tự động theo dõi thư mục (polling 0.7s) để reload khi có file/thư mục mới hoặc file thay đổi — không cần nút Tải lại. File đang mở hiển thị thêm kích thước ảnh (px) và dung lượng file.
-- **Preview nhanh, zoom theo trỏ chuột**: cuộn để zoom giữ đúng điểm dưới con trỏ, giữ chuột giữa để kéo (pan), nút `Fit`. Preview là render **viewport** ở đúng độ phân giải vật lý của vùng xem nên luôn sắc nét ở mọi mức zoom, không bị phóng to ảnh mờ.
-- **Chọn đối tượng trên preview**: click để chọn và highlight viền **đúng theo shape thật của đối tượng** (rasterize silhouette có đầy đủ `<defs>`/clip-path rồi trích viền, không dùng khung bbox), `Ctrl/Shift` để chọn nhiều, kéo chuột trái trên vùng trống để quét chọn (marquee), hover cũng viền theo shape. Chuột phải mở menu xuất đối tượng đó thành file SVG riêng (hoặc xuất/tách các đối tượng đang chọn).
-- **Cây đối tượng gọn + đồng bộ preview**: cột phải hiển thị dạng tree có nút mở/thu gọn từng group (file lớn tự thu gọn mặc định), mỗi dòng có nút ẩn/hiện (Eye/EyeOff) để toggle visibility trong preview (render lại cây SVG đã lọc bỏ đối tượng ẩn); kèm nút Thu gọn / Mở rộng tất cả; khi chọn trên preview, tree tự mở các group cha, tick chọn và scroll tới đúng node đó. Dòng thông tin file/đối tượng được thu gọn cỡ 10px.
-- **Tách (split)**: xuất từng đối tượng đã chọn ra file SVG riêng (tự crop theo bbox).
-- **Gộp (merge)**:
-  - Gộp các đối tượng đã chọn trong 1 file thành 1 SVG mới (crop theo bbox chung).
-  - Gộp nhiều file (tick checkbox cạnh file) thành 1 SVG dạng lưới.
-- **Giữ nguyên fidelity**: xuất lại đúng markup gốc (dùng byte-range của `roxmltree`), giữ `<defs>`/`<style>`/`<clipPath>`/gradient/filter... và ancestor `<g>` transform.
-- **Theme sáng/tối** chuyển nhanh trên top bar; **lưu cấu hình local** (theme, chế độ render, thư mục gần nhất) trong DB SQLite của app tại `%APPDATA%\svg-studio\app.db` (hoặc `~/.config/svg-studio/app.db`) và tự khôi phục khi mở lại app.
-- **Icon & font**: dùng `AllAssets` (nhúng toàn bộ bộ Lucide của gpui-kit) để mọi icon đều hiển thị; font Be Vietnam Pro cỡ gọn (base 14px, heading 14px) cho UI desktop.
+### File library & SVG preview
 
-### Editor thiết kế SVG realtime
+- **Folder-based library**: choose a folder (native dialog), browse subfolders, create new subfolders directly in the app (exports default to the open folder), view `*.svg` files with thumbnails and name filtering. Tick one or many files/folders to delete in bulk (trash button / select all), or right-click to open/delete a file or folder (with a confirmation modal). The folder is watched automatically (0.7s polling) and reloads when files/folders are added or changed — no refresh button needed. The open file also shows its image dimensions (px) and file size.
+- **Fast, cursor-centered preview**: scroll to zoom around the cursor, hold middle mouse to pan, `Fit` button. The preview is rendered at the **viewport** resolution in physical pixels, so it stays crisp at every zoom level instead of upscaling a blurry image.
+- **Object selection on the preview**: click to select and highlight the **actual shape outline** (rasterizes the silhouette with full `<defs>`/clip-path, then extracts the contour instead of using a rectangle bbox), `Ctrl/Shift` for multi-select, drag left mouse on empty space to marquee-select, and hover also traces the shape. Right-click to open a menu that exports the object as its own SVG file (or exports/splits the current selection).
+- **Compact object tree synced with preview**: the right pane shows a tree with expand/collapse per group (large files collapse by default), an eye/eye-off toggle per row to hide/show objects in the preview (re-renders the SVG tree with hidden objects filtered out), plus Collapse all / Expand all buttons. Selecting on the preview auto-expands parent groups, ticks the node and scrolls it into view. File/object info rows are compact (10px).
+- **Split**: export each selected object to its own SVG file (cropped to its bbox).
+- **Merge**:
+  - Merge selected objects in one file into a new SVG (cropped to the combined bbox).
+  - Merge multiple files (ticked next to each file) into a grid SVG.
+- **Fidelity preserved**: re-exports the original markup using `roxmltree` byte ranges, keeping `<defs>`/`<style>`/`<clipPath>`/gradients/filters and ancestor `<g>` transforms.
+- **Light/dark theme** toggle in the top bar; **local settings** (theme, render backend, last folder) are stored in the app's SQLite DB at `%APPDATA%\svg-studio\app.db` (or `~/.config/svg-studio/app.db`) and restored on next launch.
+- **Icons & font**: uses `AllAssets` (bundling the full gpui-kit Lucide set) so every icon renders; bundled Be Vietnam Pro font for compact desktop UI (base 14px, heading 14px).
 
-- **Canvas & layer**: tạo canvas kích thước tùy ý, thêm layer từ file SVG (copy/paste), ảnh raster, text, hình khối, path, raw SVG; mỗi layer có tên riêng, có thể kéo/thả để di chuyển, resize bằng 8 handle (giữ `Shift` để scale từ tâm), snap theo cạnh/tâm layer khác, multi-select (`Shift`/`Ctrl`), quét chọn (marquee), copy/cut/paste/duplicate/delete, undo/redo.
-- **Layer tree nâng cao**: cây layer lồng nhau, kéo-thả sắp xếp/đưa vào group, sticky root khi cuộn, tự động cuộn tới layer đang chọn, đổi tên bằng modal, ẩn/hiện, context menu căn trái.
-- **Bố cục & sắp xếp**: group/ungroup, align (left / center_x / right / top / center_y / bottom), distribute ngang/dọc, bring forward / send backward / bring to front / send to back, set opacity, fit selection / fit canvas.
-- **Background tùy chỉnh**: nền màu, ảnh nền, chỉnh rect vị trí/kích thước ảnh nền, khóa tỉ lệ (aspect lock); background được ghép vào file SVG/PNG khi export.
-- **Export & lưu trữ**: export dialog xuất PNG hoặc SVG (kèm background), auto-save trạng thái editor vào `app.db`, khôi phục khi mở lại app.
-- **Shortcuts**: 12 hành động mở rộng, cấu hình lại phím tắt trong `Settings → Shortcuts`.
+### Realtime SVG design editor
 
-### AI Agent & MCP server nội bộ
+- **Canvas & layers**: create a canvas of any size; add layers from SVG files (copy/paste), raster images, text, shapes, paths and raw SVG. Each layer has its own name and can be dragged to move, resized with 8 handles (hold `Shift` to scale from center), snapped to other layers' edges/centers, multi-selected (`Shift`/`Ctrl`), marquee-selected, copied/cut/pasted/duplicated/deleted, and undone/redone.
+- **Advanced layer tree**: nested layer tree with drag-and-drop reordering / dropping into groups, sticky root while scrolling, auto-scroll to the selected layer, rename modal, hide/show, left-aligned context menu.
+- **Layout & arrangement**: group/ungroup, align (left / center_x / right / top / center_y / bottom), distribute horizontally/vertically, bring forward / send backward / bring to front / send to back, set opacity, fit selection / fit canvas.
+- **Custom background**: solid color, background image, editable background rect position/size, aspect lock; the background is included in SVG/PNG exports.
+- **Export & persistence**: export dialog for PNG or SVG (with background), auto-save editor state to `app.db`, restored when reopening the app.
+- **Shortcuts**: 12 extended actions with customizable key bindings in `Settings → Shortcuts`.
 
-- **MCP server chạy trong app** (`src/mcp.rs`, bind `127.0.0.1`, tự tắt khi đóng app): JSON-RPC 2.0 / Streamable HTTP, endpoint `/mcp` hỗ trợ cả JSON lẫn SSE, xác thực `Authorization: Bearer <token>`.
-- **Persistent & nhiều profile**: port + token + danh sách profile lưu trong `app.db`; token/port giữ nguyên giữa các lần chạy trừ khi bấm Regenerate. Mỗi profile có token riêng, có thể kết nối song song hoặc dùng cho subagent; server cập nhật token động không cần restart hay đổi port.
-- **Profile config trực tiếp**: mỗi profile có config HTTP và stdio generated sẵn; người dùng sửa trực tiếp (override) và lưu riêng từng profile, copy dùng bản đã sửa, hoặc Reset về generated.
-- **Trình sửa cấu hình MCP giống VS Code**: dialog `Edit MCP config` dùng component code editor có gutter + đánh số dòng, chọn/copy/paste nhiều dòng, con trỏ và phím tắt soạn thảo; nút **Format JSON** validate + pretty-print (báo lỗi cụ thể nếu JSON sai), tab HTTP/stdio, Reset to generated, Cancel, Save config.
-- **Activity log & animation overlay**: log từng lệnh MCP (method + args + thời gian), nút Run demo animation; overlay hiển thị virtual cursor, highlight layer, ripple, toast — chỉ vẽ khi đang ở Editor và không mở Settings/modal; tùy chọn bật/tắt virtual cursor, action overlays, reduced motion, tốc độ animation.
-- **Tối ưu token**: mọi response có `rev`; hỗ trợ `since_rev` để trả delta, `editor_state`/`editor_query` phân trang và chọn fields, `editor_wait_change` long-poll chờ thay đổi thay vì polling nặng.
-- **Tool MCP (13 tool)**: `app_state`, `app_open`, `assets_list`, `asset_place`, `svg_query`, `svg_select`, `svg_action`, `editor_state`, `editor_query`, `editor_edit`, `editor_export`, `editor_wait_change`, `ui_cursor`.
-- **`editor_edit` (40 op, chạy theo batch tuần tự)**: select/select_all/clear_selection/open_editor, copy/cut/paste/duplicate/move/resize/rename/delete, insert_into_group/move_before/bring_forward/send_backward/group/ungroup, align/distribute/bring_to_front/send_to_back/set_opacity, add_text/add_rect/add_ellipse/add_line/add_polygon/add_star/add_path/add_raw_svg/add_image, fit_selected/fit_canvas/set_canvas/set_background/set_bg_rect, undo/redo/new.
-  - `asset_place` đặt trực tiếp SVG/ảnh từ thư mục lên canvas (SVG giữ vector, raster embed data URI).
-  - `add_text` tự đo bbox glyph bằng usvg; `add_path` tự đo bbox path thật; `add_raw_svg` nhận raw SVG + `<defs>` (gradient/pattern/clip) làm escape hatch cho hiệu ứng tùy ý.
+### AI Agent & built-in MCP server
 
-#### Kết nối MCP
+- **MCP server runs inside the app** (`src/mcp.rs`, binds `127.0.0.1`, stops when the app closes): JSON-RPC 2.0 / Streamable HTTP with a `/mcp` endpoint supporting both JSON and SSE, authenticated via `Authorization: Bearer <token>`.
+- **Persistent & multi-profile**: port, token and profiles are stored in `app.db`; port/token stay the same across launches unless you press Regenerate. Each profile has its own token and can connect in parallel or power separate subagents; the server updates tokens dynamically without restarting or changing the port.
+- **Editable profile config**: every profile ships with generated HTTP and stdio config; you can edit overrides directly and save them per profile, copy the edited version, or reset to generated.
+- **VS Code-like MCP config editor**: the `Edit MCP config` dialog uses a code editor component with gutter + line numbers, multi-line selection/copy/paste, cursor and editing shortcuts; a **Format JSON** button validates and pretty-prints the JSON (with a concrete error message when invalid), plus HTTP/stdio tabs, Reset to generated, Cancel and Save config.
+- **Activity log & animation overlay**: logs every MCP call (method + args + duration) with a Run demo animation button; the overlay shows a virtual cursor, layer highlights, ripples and toasts — only drawn while the editor is open and Settings/modals are closed. Options include virtual cursor, action overlays, reduced motion and animation speed.
+- **Token-efficient responses**: every response includes `rev`; supports `since_rev` for delta responses, paginated/field-filtered `editor_state` and `editor_query`, and `editor_wait_change` long-polling instead of heavy polling.
+- **MCP tools (13)**: `app_state`, `app_open`, `assets_list`, `asset_place`, `svg_query`, `svg_select`, `svg_action`, `editor_state`, `editor_query`, `editor_edit`, `editor_export`, `editor_wait_change`, `ui_cursor`.
+- **`editor_edit` (40 sequential batch ops)**: select/select_all/clear_selection/open_editor, copy/cut/paste/duplicate/move/resize/rename/delete, insert_into_group/move_before/bring_forward/send_backward/group/ungroup, align/distribute/bring_to_front/send_to_back/set_opacity, add_text/add_rect/add_ellipse/add_line/add_polygon/add_star/add_path/add_raw_svg/add_image, fit_selected/fit_canvas/set_canvas/set_background/set_bg_rect, undo/redo/new.
+  - `asset_place` places SVG/image files from the folder directly onto the canvas (SVG stays vector; raster images are embedded as data URIs).
+  - `add_text` measures real glyph bounds with usvg; `add_path` measures the actual path bbox; `add_raw_svg` accepts raw SVG + `<defs>` (gradients/patterns/clips) as an escape hatch for arbitrary effects.
 
-Vào `Settings → AI Agent` để xem trạng thái server, port và bấm `Copy HTTP` / `Copy stdio`. Config HTTP mẫu:
+#### Connecting MCP
+
+Open `Settings → AI Agent` to see server status and port, then click `Copy HTTP` / `Copy stdio`. Example HTTP config:
 
 ```json
 {
@@ -67,103 +68,102 @@ Vào `Settings → AI Agent` để xem trạng thái server, port và bấm `Cop
 }
 ```
 
-Stdio bridge chạy bằng chính binary của app: `svg-studio.exe --mcp-bridge --port <port> --token <token>`.
+The stdio bridge runs from the app binary itself: `svg-studio.exe --mcp-bridge --port <port> --token <token>`.
 
-## Kiến trúc
+## Architecture
 
 ```
 src/
-  main.rs      # gpui_kit::application() + init + open_window (Root); xử lý --mcp-bridge
-  app.rs       # SvgStudioApp (Entity): state + UI top/left/center/right/status, preview + editor + settings + MCP UI/handlers
+  main.rs      # gpui_kit::application() + init + open_window (Root); handles --mcp-bridge
+  app.rs       # SvgStudioApp (Entity): state + top/left/center/right/status UI, preview + editor + settings + MCP UI/handlers
   editor.rs    # EditorState/EditorItem: layer tree, render fragments, persistence, undo/redo, group/align/distribute, SVG export
-  mcp.rs       # MCP server nội bộ (TCP/HTTP/SSE, JSON-RPC 2.0, auth theo profile, tool schemas, stdio bridge)
-  shortcuts.rs # 12 shortcut action + cấu hình phím tắt
-  svg_doc.rs   # parse XML, liệt kê đối tượng, bbox cache (nhanh cho hit-test), tạo snippet/split/combined SVG
+  mcp.rs       # Built-in MCP server (TCP/HTTP/SSE, JSON-RPC 2.0, per-profile auth, tool schemas, stdio bridge)
+  shortcuts.rs # 12 shortcut actions + configurable key bindings
+  svg_doc.rs   # XML parsing, object listing, cached bbox (fast hit-test), snippet/split/combined SVG builders
   render.rs    # usvg parse + resvg render (full & viewport) -> tiny-skia pixmap -> GPUI RenderImage (BGRA)
-  gpu.rs       # Vello + wgpu: dò adapter, chọn backend, render full/viewport có tiling, fallback CPU
-  store.rs     # DB SQLite local (settings key-value): theme_mode, render_backend, last_folder, editor/mcp state
-  export.rs    # gộp nhiều file thành 1 SVG dạng lưới (nested <svg>)
-  fonts.rs     # đăng ký font Be Vietnam Pro + set theme font_family
-  build.rs     # workaround linker manifest MinGW (xem .cargo/mingw-no-default-manifest.specs)
+  gpu.rs       # Vello + wgpu: adapter detection, backend selection, tiled full/viewport rendering, CPU fallback
+  store.rs     # Local SQLite settings (key-value): theme_mode, render_backend, last_folder, editor/mcp state
+  export.rs    # Merge multiple files into a grid SVG (nested <svg>)
+  fonts.rs     # Register Be Vietnam Pro and set theme font_family
+  build.rs     # MinGW linker manifest workaround (see .cargo/mingw-no-default-manifest.specs)
 ```
 
-### Luồng dữ liệu
+### Data flow
 
-1. `SvgDoc::from_source`: parse bằng `roxmltree`, duyệt cây, thu `ObjectNode` (range byte, parent/children).
-   - Bbox cho hit-test được tính nền bằng "mini SVG" không kèm `<defs>` (nhanh, ~250ms cho ~2900 đối tượng) và cache trong `SvgDoc`. Bbox xuất file vẫn dùng "mini SVG" đầy đủ `defs` + ancestor để chính xác.
-2. Preview: `usvg::Tree` → GPU Vello (hoặc CPU resvg fallback) render **đúng vùng viewport** với transform `scale + translate` (theo fit, zoom, pan) ra ảnh kích thước = vùng xem × `scale_factor` → BGRA → `gpui::RenderImage` hiển thị 1:1.
-3. Export: cắt/ghép trực tiếp từ source slice (giữ nguyên markup), dựng `<svg viewBox=...>` mới.
+1. `SvgDoc::from_source`: parses with `roxmltree`, walks the tree and collects `ObjectNode` entries (byte range, parent/children).
+   - Hit-test bboxes are computed in the background using a "mini SVG" without `<defs>` (fast, ~250ms for ~2900 objects) and cached inside `SvgDoc`. Export bboxes still use a full "mini SVG" with `defs` + ancestors for accuracy.
+2. Preview: `usvg::Tree` → GPU Vello (or CPU resvg fallback) renders the **exact viewport** with a `scale + translate` transform into an image sized viewport × `scale_factor` → BGRA → shown 1:1 via `gpui::RenderImage`.
+3. Export: slices/combines source ranges directly (markup preserved) and wraps them in a new `<svg viewBox=...>`.
 
-### Loading bất đồng bộ (không chặn UI)
+### Async loading (non-blocking UI)
 
-- Mọi việc nặng chạy trên `cx.background_spawn` (thread pool của GPUI): quét thư mục, đọc + parse SVG (`roxmltree` + `usvg`), tính thumbnail (resvg 64px), render preview (GPU/CPU viewport), tính bbox nền cho hit-test, ghi file khi export/gộp.
-- Bbox hit-test tính nền ngay sau khi mở file (~0.25s cho 2900 đối tượng) để click/quét chọn không phụ thuộc lúc mở; không tính bbox đầy đủ với defs cho toàn bộ nữa (trước đây gây treo).
-- Có generation counter (`load_gen`, `scan_gen`, `gpu_config_gen`) để bỏ kết quả của tác vụ cũ nếu người dùng chọn file/thư mục/GPU khác giữa chừng.
-- Preview chỉ render **một tác vụ tại một thời điểm** (`preview_in_flight`): khi zoom/pan liên tục sẽ coalesce, xong tác vụ hiện tại mới render theo vị trí mới nhất.
-- UI hiển thị `Spinner` + trạng thái "Đang tải / Đang quét / Đang dựng preview..." thay vì đứng hình.
-- Danh sách file và đối tượng dùng `v_virtual_list` (chỉ render các dòng đang nhìn thấy), thumbnail sinh lazy theo dòng hiển thị.
+- All heavy work runs on `cx.background_spawn` (GPUI thread pool): scanning folders, reading/parsing SVG (`roxmltree` + `usvg`), generating thumbnails (resvg 64px), rendering previews (GPU/CPU viewport), computing background hit-test bboxes, and writing export/merge files.
+- Background hit-test bboxes are computed right after opening a file (~0.25s for 2900 objects) so click/marquee selection is not blocked by file opening; full bboxes with defs are no longer computed for the entire document (this previously froze the app).
+- Generation counters (`load_gen`, `scan_gen`, `gpu_config_gen`) discard results from stale tasks when the user switches file/folder/GPU mid-flight.
+- Only **one preview task runs at a time** (`preview_in_flight`): continuous zoom/pan coalesces, and the newest position is rendered once the current task finishes.
+- UI shows a `Spinner` + status text ("Loading / Scanning / Building preview...") instead of freezing.
+- File and object lists use `v_virtual_list` (renders only visible rows), and thumbnails are generated lazily as rows become visible.
 
-### Render bằng GPU (Vello + wgpu) + chọn backend trong Cài đặt
+### GPU rendering (Vello + wgpu) and backend selection
 
-- Preview và thumbnail (file lớn > 32KB) được rasterize bằng **Vello** (GPU compute 2D) qua `wgpu 30`, thay vì CPU `resvg`.
-- GPU renderer dùng chung một `wgpu::Device` + `vello::Renderer` (khởi tạo nền 1 lần, hiển thị tên adapter + backend ở status bar).
-- Renderer tự viết trên `vello_svg::RenderSink` để hỗ trợ thêm `clipPath` đơn (kể cả lồng trong `<g>`), áp đúng hệ tọa độ của group được clip (viewBox translate + transform) như `resvg` — sửa lỗi các group polygon có clip-path bị mất màu khi mở file xuất có viewBox lệch gốc. Khi xuất SVG, defs đã nằm sẵn trong group được xuất sẽ không bị chèn lặp lại (tránh trùng `id`).
-- Tự động **fallback CPU `resvg`** khi: chọn CPU / GPU chưa sẵn sàng / không có GPU phần cứng / SVG dùng tính năng Vello không hỗ trợ (mask, filter, pattern, raster image, clip nhiều path). Adapter software (`DeviceType::Cpu`) bị bỏ qua để dùng CPU resvg.
-- **Không có GPU rời:** chế độ Tự động vẫn dùng GPU tích hợp nếu có; nếu chỉ có software/none thì dùng CPU resvg. Người dùng cũng có thể ép CPU bất cứ lúc nào.
-- **Cài đặt render** là một **view riêng** (nút `Cài đặt` trên top bar, có nút Quay lại): dùng dropdown `Select` chọn
-  - `Tự động (ưu tiên GPU)` — GPU rời → GPU tích hợp → CPU; ưu tiên backend Metal > Vulkan > DX12 > GL (trên Windows Vulkan khởi tạo ~0.1s, DX12 ~3.8s nên Vulkan đứng trước);
-  - `CPU (resvg)` — luôn khả dụng;
-  - một GPU cụ thể trong danh sách adapter phát hiện được (kèm loại GPU và backend).
-  Lựa chọn, theme và thư mục gần nhất được lưu trong DB local `%APPDATA%\svg-studio\app.db` (Windows) hoặc `~/.config/svg-studio/app.db` (Linux/macOS). View này có thể mở rộng thêm nhiều mục cài đặt sau.
-- Đổi backend chạy nền (không chặn UI), giữ renderer cũ cho tới khi backend mới sẵn sàng rồi tự render lại preview; có generation counter để bỏ kết quả cấu hình cũ.
-- **Zoom lớn / độ nét**: Vello có buffer nội bộ cố định — với đích lớn + scene phức tạp, GPU có thể âm thầm trả ảnh trong suốt ở từng tile. GPU renderer chia đích thành các tile ≤ 512px rồi ghép lại; tile nào trả về trống dù giao với vùng nội dung SVG sẽ được render lại bằng CPU resvg cho riêng tile đó, nên zoom không còn bị khoảng trống/mất ảnh. Preview viewport luôn có kích thước bằng vùng xem nên không phụ thuộc mức zoom. Highlight chỉ hiện khi preview đã render xong cùng view (zoom/pan) để viền không chạy trước ảnh.
-- Benchmark file 1.8MB (2873 đối tượng): render GPU có tiling 2000×2000 ~90ms vs CPU `resvg` ~510ms. Bbox nền 2873 đối tượng ~254ms.
+- Previews and thumbnails (large files > 32KB) are rasterized by **Vello** (GPU compute 2D) via `wgpu 30` instead of CPU `resvg`.
+- The GPU renderer shares one `wgpu::Device` + `vello::Renderer` (initialized lazily in the background, showing adapter name + backend in the status bar).
+- Custom `vello_svg::RenderSink` implementation adds support for simple `clipPath`s (including nested inside `<g>`), applying the clipped group's coordinate space correctly (viewBox translate + transform) like `resvg` — fixing polygon groups with clip-paths losing color when opening exports with non-zero-origin viewBoxes. Exported SVGs keep existing defs inside exported groups instead of inserting duplicates (avoiding duplicate `id`s).
+- **Automatic CPU `resvg` fallback** when: CPU is selected / GPU is not ready / no hardware GPU / SVG uses features unsupported by Vello (mask, filter, pattern, raster images, multi-path clips). Software adapters (`DeviceType::Cpu`) are skipped in favor of CPU resvg.
+- **No discrete GPU**: Auto mode still uses an integrated GPU if available; if only software/none exists, it uses CPU resvg. Users can force CPU at any time.
+- **Rendering settings** is a **separate view** (`Settings` button on the top bar, with a Back button) with a `Select` dropdown:
+  - `Auto (prefer GPU)` — discrete GPU → integrated GPU → CPU; backend priority Metal > Vulkan > DX12 > GL (on Windows Vulkan initializes in ~0.1s vs DX12 ~3.8s, so Vulkan comes first);
+  - `CPU (resvg)` — always available;
+  - a specific GPU adapter detected (with GPU type and backend).
+  The selection, theme and last folder are stored in the local DB `%APPDATA%\svg-studio\app.db` (Windows) or `~/.config/svg-studio/app.db` (Linux/macOS). This view is ready for additional settings sections.
+- Backend switching runs in the background (non-blocking), keeps the old renderer until the new backend is ready, then re-renders the preview; generation counters discard stale config results.
+- **High zoom / crispness**: Vello has a fixed internal buffer — with large destinations + complex scenes, GPU rendering can silently return transparent tiles. The GPU renderer splits the destination into tiles ≤ 512px and stitches them back; any tile returned empty even though it intersects SVG content is re-rendered with CPU resvg for that tile only, so zooming no longer produces gaps/missing pixels. The preview viewport always matches the view size regardless of zoom. Highlights only draw after the preview for the current view (zoom/pan) finishes rendering so outlines do not run ahead of the image.
+- Benchmark on a 1.8MB file (2873 objects): tiled GPU render at 2000×2000 ~90ms vs CPU `resvg` ~510ms. Background bbox for 2873 objects ~254ms.
 
-### UI / component
+### UI / components
 
-- `h_resizable` + `resizable_panel`: 3 pane kéo giãn (Thư viện / Preview / Đối tượng).
-- `Button` (variant primary/outline/ghost), `Checkbox`, `Input` (filter), `Icon` (bộ Lucide qua `gpui_kit::assets::IconName`).
-- `ScrollableElement::overflow_y_scrollbar` cho danh sách file & đối tượng.
-- Thumbnail dùng trực tiếp `img(path)` (GPUI decode SVG, cache sẵn).
-- Preview dùng `img(Arc<RenderImage>)` để kiểm soát độ nét khi zoom.
+- `h_resizable` + `resizable_panel`: three resizable panes (Library / Preview / Objects).
+- `Button` (primary/outline/ghost variants), `Checkbox`, `Input` (filter), `Icon` (Lucide set via `gpui_kit::assets::IconName`).
+- `ScrollableElement::overflow_y_scrollbar` for file and object lists.
+- Thumbnails use `img(path)` directly (GPUI decodes SVG and caches it).
+- Preview uses `img(Arc<RenderImage>)` for crisp zoom control.
 
-### Vì sao chọn các crate này
+### Why these crates
 
-| Crate | Vai trò |
-|-------|---------|
-| `gpui-kit` | Framework native GPU (GPUI) + bộ component styled shadcn-style + icon Lucide |
-| `usvg` | Parse SVG chuẩn hoá, resolve transform, tính bbox |
-| `vello` + `vello_svg` + `wgpu` | Rasterize SVG trên GPU (Vello compute, wgpu backend) |
-| `resvg` + `tiny-skia` | Rasterize SVG trên CPU (fallback / khi GPU không hỗ trợ) |
-| `roxmltree` | Đọc DOM XML kèm byte-range để giữ nguyên source gốc |
-| `rfd` | Native dialog chọn thư mục / lưu file |
-| `rusqlite` (bundled) | DB SQLite local để lưu cấu hình app (theme, render, thư mục, editor, MCP) |
-| `serde` + `serde_json` | JSON-RPC MCP, tool schemas, serialize state |
-| `async-channel` | Kênh gửi lệnh MCP → UI thread |
-| `anyhow` | Xử lý lỗi gọn |
+| Crate | Role |
+|-------|------|
+| `gpui-kit` | Native GPU framework (GPUI) + shadcn-style component set + Lucide icons |
+| `usvg` | Standards-compliant SVG parsing, transform resolution, bbox computation |
+| `vello` + `vello_svg` + `wgpu` | GPU SVG rasterization (Vello compute, wgpu backend) |
+| `resvg` + `tiny-skia` | CPU SVG rasterization (fallback / unsupported GPU features) |
+| `roxmltree` | XML DOM with byte ranges to preserve the original source |
+| `rfd` | Native dialogs for choosing folders / saving files |
+| `rusqlite` (bundled) | Local SQLite DB for app settings (theme, render, folder, editor, MCP) |
+| `serde` + `serde_json` | MCP JSON-RPC, tool schemas, state serialization |
+| `async-channel` | MCP → UI thread command channel |
+| `anyhow` | Concise error handling |
 
 ### Font
 
-Font UI bundle tại `assets/fonts/BeVietnamPro-Regular.ttf` (Be Vietnam Pro, SIL OFL — xem `assets/fonts/OFL.txt`),
-nhúng vào binary và đăng ký bằng `cx.text_system().add_fonts(...)` trong `src/fonts.rs`, sau đó đặt `theme.font_family = "Be Vietnam Pro"`.
+The UI font is bundled at `assets/fonts/BeVietnamPro-Regular.ttf` (Be Vietnam Pro, SIL OFL — see `assets/fonts/OFL.txt`), embedded in the binary and registered with `cx.text_system().add_fonts(...)` in `src/fonts.rs`, then set as `theme.font_family = "Be Vietnam Pro"`.
 
-## Chạy thử
+## Running
 
-Môi trường đã cấu hình sẵn:
-- Rust toolchain `stable-x86_64-pc-windows-gnu` + MinGW-w64 (WinLibs UCRT) làm linker.
-- `tools/fxc.exe`: công cụ HLSL của Windows SDK, dùng bởi renderer D3D11 của GPUI. `.cargo/config.toml` đặt sẵn `GPUI_FXC_PATH`.
+Prerequisites already configured in this environment:
+- Rust toolchain `stable-x86_64-pc-windows-gnu` + MinGW-w64 (WinLibs UCRT) linker.
+- `tools/fxc.exe`: HLSL compiler from the Windows SDK used by GPUI's D3D11 renderer. `.cargo/config.toml` sets `GPUI_FXC_PATH`.
 
 ```powershell
 cargo run --release
 
-# Mở nhanh một file hoặc thư mục khi khởi động:
-cargo run --release -- "C:\duong\dan\file.svg"
-cargo run --release -- "C:\duong\dan\thu-muc"
-# hoặc chạy trực tiếp:
-.\target\release\svg-studio.exe "C:\duong\dan\file.svg"
+# Open a file or folder at startup:
+cargo run --release -- "C:\path\to\file.svg"
+cargo run --release -- "C:\path\to\folder"
+# or run the built binary directly:
+.\target\release\svg-studio.exe "C:\path\to\file.svg"
 ```
 
-### Nếu cài lại từ đầu trên Windows
+### Fresh Windows setup
 
 ```powershell
 winget install --id BrechtSanders.WinLibs.POSIX.UCRT -e
@@ -171,26 +171,26 @@ rustup toolchain install stable-x86_64-pc-windows-gnu
 rustup default stable-x86_64-pc-windows-gnu
 ```
 
-GPUI cần `fxc.exe` để biên dịch shader D3D11. Repo đã có sẵn `tools/fxc.exe` và `.cargo/config.toml`:
+GPUI needs `fxc.exe` to compile D3D11 shaders. This repo includes `tools/fxc.exe` and `.cargo/config.toml`:
 ```toml
 [env]
 GPUI_FXC_PATH = { value = "tools/fxc.exe", relative = true }
 ```
-(Nếu dùng Windows SDK đầy đủ thì có thể bỏ cấu hình này, GPUI tự tìm `fxc.exe`.)
+(If you have the full Windows SDK you can remove this config; GPUI will find `fxc.exe` itself.)
 
-Lần build đầu compile toàn bộ GPUI khá lâu. Bin sau khi build: `target/release/svg-studio.exe`.
+The first build compiles all of GPUI and takes a while. Output binary: `target/release/svg-studio.exe`.
 
-## Skills của gpui-kit
+## gpui-kit skills
 
-Đã cài hai skill chính thức của gpui-kit vào project tại `.commandcode/skills/`:
-- `gpui-kit` — hướng dẫn kiến trúc, component, state, theming, testing của gpui-kit.
-- `gpui-kit-design-guides` — design guides chuẩn cho UI gpui-kit.
+Two official gpui-kit skills are installed in the project under `.commandcode/skills/`:
+- `gpui-kit` — guidance on gpui-kit architecture, components, state, theming and testing.
+- `gpui-kit-design-guides` — standard design guides for gpui-kit UI.
 
-Command Code tự load các skill project-level này; gọi `/gpui-kit` hoặc `/gpui-kit-design-guides` trong phiên mới.
+Command Code automatically loads these project-level skills; call `/gpui-kit` or `/gpui-kit-design-guides` in a new session.
 
-## Ghi chú / hướng mở rộng
+## Notes / roadmap
 
-- Hit-test chọn đối tượng đã pixel-accurate (rasterize đúng shape tại điểm chuột, có defs/clip-path), không còn chọn nhầm theo bbox chữ nhật.
-- Editor có undo/redo cho thao tác layer; file preview có undo/redo cho chỉnh sửa tách/gộp.
-- Cache thumbnail xuống đĩa để mở thư mục lớn nhanh hơn.
-- Hướng phát triển tiếp cho MCP/editor: rotate/flip layer, boolean path ops, sửa text của layer có sẵn, tool screenshot để AI tự kiểm tra thành quả, recolor/array layer.
+- Object hit-testing is pixel-accurate (rasterizes the actual shape at the pointer, including defs/clip-path), no longer selecting by rectangular bbox.
+- The editor has undo/redo for layer operations; file preview has undo/redo for split/merge edits.
+- Disk thumbnail caching to make large folders open even faster.
+- Next steps for MCP/editor: rotate/flip layers, boolean path operations, editing text of existing layers, a screenshot tool so AI can self-check results, recolor/array layers.

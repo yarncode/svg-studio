@@ -61,11 +61,11 @@ fn runtime() -> &'static Mutex<GpuRuntime> {
 
 fn device_type_label(dt: wgpu::DeviceType) -> &'static str {
     match dt {
-        wgpu::DeviceType::DiscreteGpu => "GPU rời",
-        wgpu::DeviceType::IntegratedGpu => "GPU tích hợp",
-        wgpu::DeviceType::VirtualGpu => "GPU ảo",
+        wgpu::DeviceType::DiscreteGpu => "Discrete GPU",
+        wgpu::DeviceType::IntegratedGpu => "Integrated GPU",
+        wgpu::DeviceType::VirtualGpu => "Virtual GPU",
         wgpu::DeviceType::Cpu => "CPU/software",
-        wgpu::DeviceType::Other => "Khác",
+        wgpu::DeviceType::Other => "Other",
     }
 }
 
@@ -166,7 +166,7 @@ pub fn configure(choice: RenderBackendChoice) -> GpuReport {
         && new_state.is_none()
         && error.is_none()
     {
-        error = Some(String::from("Không tìm thấy GPU đã chọn"));
+        error = Some(String::from("Selected GPU not found"));
     }
 
     let (installed_active, installed_error) = {

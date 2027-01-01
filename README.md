@@ -1,7 +1,17 @@
-# SVG Studio (gpui-kit)
+# SVG Studio
 
 Ứng dụng desktop native viết bằng Rust với **gpui-kit** (GPUI + gpui-component + gpui-base),
-để **xem trước, tách và gộp file SVG** trong một thư mục.
+để **xem trước, tách, gộp file SVG** và **thiết kế SVG realtime** ngay trong app — kèm **MCP server nội bộ** cho phép AI agent thao tác trực tiếp lên editor.
+
+## Ảnh chụp giao diện
+
+| Editor thiết kế realtime | Xem trước file & cây đối tượng |
+|---|---|
+| ![Editor](assets/screenshots/editor.png) | ![File preview](assets/screenshots/file-preview.png) |
+
+| Settings → AI Agent / MCP Server | Trình sửa cấu hình MCP (code editor) |
+|---|---|
+| ![AI Agent](assets/screenshots/settings-ai.png) | ![MCP config editor](assets/screenshots/mcp-config-editor.png) |
 
 ## Tính năng
 
@@ -17,18 +27,64 @@
 - **Theme sáng/tối** chuyển nhanh trên top bar; **lưu cấu hình local** (theme, chế độ render, thư mục gần nhất) trong DB SQLite của app tại `%APPDATA%\svg-studio\app.db` (hoặc `~/.config/svg-studio/app.db`) và tự khôi phục khi mở lại app.
 - **Icon & font**: dùng `AllAssets` (nhúng toàn bộ bộ Lucide của gpui-kit) để mọi icon đều hiển thị; font Be Vietnam Pro cỡ gọn (base 14px, heading 14px) cho UI desktop.
 
+### Editor thiết kế SVG realtime
+
+- **Canvas & layer**: tạo canvas kích thước tùy ý, thêm layer từ file SVG (copy/paste), ảnh raster, text, hình khối, path, raw SVG; mỗi layer có tên riêng, có thể kéo/thả để di chuyển, resize bằng 8 handle (giữ `Shift` để scale từ tâm), snap theo cạnh/tâm layer khác, multi-select (`Shift`/`Ctrl`), quét chọn (marquee), copy/cut/paste/duplicate/delete, undo/redo.
+- **Layer tree nâng cao**: cây layer lồng nhau, kéo-thả sắp xếp/đưa vào group, sticky root khi cuộn, tự động cuộn tới layer đang chọn, đổi tên bằng modal, ẩn/hiện, context menu căn trái.
+- **Bố cục & sắp xếp**: group/ungroup, align (left / center_x / right / top / center_y / bottom), distribute ngang/dọc, bring forward / send backward / bring to front / send to back, set opacity, fit selection / fit canvas.
+- **Background tùy chỉnh**: nền màu, ảnh nền, chỉnh rect vị trí/kích thước ảnh nền, khóa tỉ lệ (aspect lock); background được ghép vào file SVG/PNG khi export.
+- **Export & lưu trữ**: export dialog xuất PNG hoặc SVG (kèm background), auto-save trạng thái editor vào `app.db`, khôi phục khi mở lại app.
+- **Shortcuts**: 12 hành động mở rộng, cấu hình lại phím tắt trong `Settings → Shortcuts`.
+
+### AI Agent & MCP server nội bộ
+
+- **MCP server chạy trong app** (`src/mcp.rs`, bind `127.0.0.1`, tự tắt khi đóng app): JSON-RPC 2.0 / Streamable HTTP, endpoint `/mcp` hỗ trợ cả JSON lẫn SSE, xác thực `Authorization: Bearer <token>`.
+- **Persistent & nhiều profile**: port + token + danh sách profile lưu trong `app.db`; token/port giữ nguyên giữa các lần chạy trừ khi bấm Regenerate. Mỗi profile có token riêng, có thể kết nối song song hoặc dùng cho subagent; server cập nhật token động không cần restart hay đổi port.
+- **Profile config trực tiếp**: mỗi profile có config HTTP và stdio generated sẵn; người dùng sửa trực tiếp (override) và lưu riêng từng profile, copy dùng bản đã sửa, hoặc Reset về generated.
+- **Trình sửa cấu hình MCP giống VS Code**: dialog `Edit MCP config` dùng component code editor có gutter + đánh số dòng, chọn/copy/paste nhiều dòng, con trỏ và phím tắt soạn thảo; nút **Format JSON** validate + pretty-print (báo lỗi cụ thể nếu JSON sai), tab HTTP/stdio, Reset to generated, Cancel, Save config.
+- **Activity log & animation overlay**: log từng lệnh MCP (method + args + thời gian), nút Run demo animation; overlay hiển thị virtual cursor, highlight layer, ripple, toast — chỉ vẽ khi đang ở Editor và không mở Settings/modal; tùy chọn bật/tắt virtual cursor, action overlays, reduced motion, tốc độ animation.
+- **Tối ưu token**: mọi response có `rev`; hỗ trợ `since_rev` để trả delta, `editor_state`/`editor_query` phân trang và chọn fields, `editor_wait_change` long-poll chờ thay đổi thay vì polling nặng.
+- **Tool MCP (13 tool)**: `app_state`, `app_open`, `assets_list`, `asset_place`, `svg_query`, `svg_select`, `svg_action`, `editor_state`, `editor_query`, `editor_edit`, `editor_export`, `editor_wait_change`, `ui_cursor`.
+- **`editor_edit` (40 op, chạy theo batch tuần tự)**: select/select_all/clear_selection/open_editor, copy/cut/paste/duplicate/move/resize/rename/delete, insert_into_group/move_before/bring_forward/send_backward/group/ungroup, align/distribute/bring_to_front/send_to_back/set_opacity, add_text/add_rect/add_ellipse/add_line/add_polygon/add_star/add_path/add_raw_svg/add_image, fit_selected/fit_canvas/set_canvas/set_background/set_bg_rect, undo/redo/new.
+  - `asset_place` đặt trực tiếp SVG/ảnh từ thư mục lên canvas (SVG giữ vector, raster embed data URI).
+  - `add_text` tự đo bbox glyph bằng usvg; `add_path` tự đo bbox path thật; `add_raw_svg` nhận raw SVG + `<defs>` (gradient/pattern/clip) làm escape hatch cho hiệu ứng tùy ý.
+
+#### Kết nối MCP
+
+Vào `Settings → AI Agent` để xem trạng thái server, port và bấm `Copy HTTP` / `Copy stdio`. Config HTTP mẫu:
+
+```json
+{
+  "mcpServers": {
+    "svg-studio": {
+      "type": "http",
+      "url": "http://127.0.0.1:<port>/mcp",
+      "headers": {
+        "Authorization": "Bearer <token>"
+      }
+    }
+  }
+}
+```
+
+Stdio bridge chạy bằng chính binary của app: `svg-studio.exe --mcp-bridge --port <port> --token <token>`.
+
 ## Kiến trúc
 
 ```
 src/
-  main.rs      # gpui_kit::application() + init + open_window (Root)
-  app.rs       # SvgStudioApp (Entity): state + UI top/left/center/right/status + preview tương tác
+  main.rs      # gpui_kit::application() + init + open_window (Root); xử lý --mcp-bridge
+  app.rs       # SvgStudioApp (Entity): state + UI top/left/center/right/status, preview + editor + settings + MCP UI/handlers
+  editor.rs    # EditorState/EditorItem: layer tree, render fragments, persistence, undo/redo, group/align/distribute, SVG export
+  mcp.rs       # MCP server nội bộ (TCP/HTTP/SSE, JSON-RPC 2.0, auth theo profile, tool schemas, stdio bridge)
+  shortcuts.rs # 12 shortcut action + cấu hình phím tắt
   svg_doc.rs   # parse XML, liệt kê đối tượng, bbox cache (nhanh cho hit-test), tạo snippet/split/combined SVG
   render.rs    # usvg parse + resvg render (full & viewport) -> tiny-skia pixmap -> GPUI RenderImage (BGRA)
   gpu.rs       # Vello + wgpu: dò adapter, chọn backend, render full/viewport có tiling, fallback CPU
-  store.rs     # DB SQLite local (settings key-value): theme_mode, render_backend, last_folder
+  store.rs     # DB SQLite local (settings key-value): theme_mode, render_backend, last_folder, editor/mcp state
   export.rs    # gộp nhiều file thành 1 SVG dạng lưới (nested <svg>)
   fonts.rs     # đăng ký font Be Vietnam Pro + set theme font_family
+  build.rs     # workaround linker manifest MinGW (xem .cargo/mingw-no-default-manifest.specs)
 ```
 
 ### Luồng dữ liệu
@@ -81,7 +137,9 @@ src/
 | `resvg` + `tiny-skia` | Rasterize SVG trên CPU (fallback / khi GPU không hỗ trợ) |
 | `roxmltree` | Đọc DOM XML kèm byte-range để giữ nguyên source gốc |
 | `rfd` | Native dialog chọn thư mục / lưu file |
-| `rusqlite` (bundled) | DB SQLite local để lưu cấu hình app (theme, render, thư mục) |
+| `rusqlite` (bundled) | DB SQLite local để lưu cấu hình app (theme, render, thư mục, editor, MCP) |
+| `serde` + `serde_json` | JSON-RPC MCP, tool schemas, serialize state |
+| `async-channel` | Kênh gửi lệnh MCP → UI thread |
 | `anyhow` | Xử lý lỗi gọn |
 
 ### Font
@@ -133,5 +191,6 @@ Command Code tự load các skill project-level này; gọi `/gpui-kit` hoặc `
 ## Ghi chú / hướng mở rộng
 
 - Hit-test chọn đối tượng đã pixel-accurate (rasterize đúng shape tại điểm chuột, có defs/clip-path), không còn chọn nhầm theo bbox chữ nhật.
-- Undo/redo cho chỉnh sửa tách/gộp.
+- Editor có undo/redo cho thao tác layer; file preview có undo/redo cho chỉnh sửa tách/gộp.
 - Cache thumbnail xuống đĩa để mở thư mục lớn nhanh hơn.
+- Hướng phát triển tiếp cho MCP/editor: rotate/flip layer, boolean path ops, sửa text của layer có sẵn, tool screenshot để AI tự kiểm tra thành quả, recolor/array layer.

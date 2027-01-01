@@ -31,7 +31,7 @@ impl SvgDoc {
         let doc = roxmltree::Document::parse(&source)?;
         let root = doc.root_element();
         if root.tag_name().name() != "svg" {
-            return Err(anyhow!("{} không phải là file SVG", path.display()));
+            return Err(anyhow!("{} is not an SVG file", path.display()));
         }
 
         let (view_box, width, height) = parse_view_box(root);
@@ -166,7 +166,14 @@ impl SvgDoc {
 
     pub fn single_object_svg(&self, obj_id: usize, parser: Parser<'_>) -> Option<String> {
         let range = self.objects.get(obj_id)?.range.clone();
-        let bbox = self.object_bbox(obj_id, parser).unwrap_or(self.view_box);
+        // `object_bbox` is measured in viewport coordinates (viewBox origin
+        // normalized to 0), while `object_inner` keeps the original user-space
+        // coordinates. Add the viewBox origin back before using it as viewBox.
+        let [ox, oy, _, _] = self.view_box;
+        let bbox = self
+            .object_bbox(obj_id, parser)
+            .map(|b| [b[0] + ox, b[1] + oy, b[2], b[3]])
+            .unwrap_or(self.view_box);
         let inner = self.object_inner(obj_id)?;
         let defs = self.defs_block_excluding(std::slice::from_ref(&range));
         let [x, y, w, h] = bbox;
@@ -182,6 +189,7 @@ impl SvgDoc {
         if ids.is_empty() {
             return None;
         }
+        let [ox, oy, _, _] = self.view_box;
         let mut inners = Vec::new();
         let mut ranges = Vec::with_capacity(ids.len());
         let mut minx = f32::INFINITY;
@@ -191,7 +199,10 @@ impl SvgDoc {
 
         for &id in ids {
             ranges.push(self.objects.get(id)?.range.clone());
-            let b = self.object_bbox(id, parser).unwrap_or(self.view_box);
+            let b = self
+                .object_bbox(id, parser)
+                .map(|b| [b[0] + ox, b[1] + oy, b[2], b[3]])
+                .unwrap_or(self.view_box);
             minx = minx.min(b[0]);
             miny = miny.min(b[1]);
             maxx = maxx.max(b[0] + b[2]);

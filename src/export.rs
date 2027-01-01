@@ -5,7 +5,7 @@ use std::path::Path;
 pub fn merge_docs(docs: &[SvgDoc], out_path: &Path) -> Result<()> {
     let n = docs.len();
     if n == 0 {
-        return Err(anyhow!("Không có file nào để gộp"));
+        return Err(anyhow!("No files to merge"));
     }
     let cols = (n as f32).sqrt().ceil() as usize;
     let rows = (n + cols - 1) / cols;

@@ -6627,6 +6627,7 @@ name = "svg-studio"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-channel",
  "gpui-kit",
  "image",
  "pollster 0.4.0",
@@ -6634,6 +6635,8 @@ dependencies = [
  "rfd",
  "roxmltree 0.20.0",
  "rusqlite",
+ "serde",
+ "serde_json",
  "smallvec",
  "tiny-skia",
  "usvg 0.48.1",

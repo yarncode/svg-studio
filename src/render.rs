@@ -11,6 +11,15 @@ pub fn make_parser() -> Parser {
 }
 
 pub fn render_pixmap(tree: &usvg::Tree, scale: f32, max_dim: f32) -> Option<tiny_skia::Pixmap> {
+    render_pixmap_bg(tree, scale, max_dim, None)
+}
+
+pub fn render_pixmap_bg(
+    tree: &usvg::Tree,
+    scale: f32,
+    max_dim: f32,
+    background: Option<tiny_skia::Color>,
+) -> Option<tiny_skia::Pixmap> {
     let sz = tree.size();
     let w = sz.width();
     let h = sz.height();
@@ -27,6 +36,9 @@ pub fn render_pixmap(tree: &usvg::Tree, scale: f32, max_dim: f32) -> Option<tiny
     let pw = (w * s).ceil().max(1.0) as u32;
     let ph = (h * s).ceil().max(1.0) as u32;
     let mut pixmap = tiny_skia::Pixmap::new(pw, ph)?;
+    if let Some(color) = background {
+        pixmap.fill(color);
+    }
     resvg::render(
         tree,
         tiny_skia::Transform::from_scale(s, s),

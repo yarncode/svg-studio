@@ -3,6 +3,7 @@ mod editor;
 mod export;
 mod fonts;
 mod gpu;
+mod mcp;
 mod render;
 mod shortcuts;
 mod store;
@@ -11,6 +12,9 @@ mod svg_doc;
 use gpui_kit::*;
 
 fn main() {
+    if mcp::maybe_run_bridge() {
+        return;
+    }
     let initial = std::env::args_os()
         .nth(1)
         .map(std::path::PathBuf::from);
